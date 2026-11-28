@@ -38,8 +38,8 @@ Two lightweight ARM32 `.so` shims connected over local loopback (`127.0.0.1` / U
 ## Project Status & Roadmap
 
 - [x] **Phase 0**: Wireless ADB / `scrcpy` (`c2.android.avc.encoder`) capture and full offline dump of TBox CarPlay binaries, APKs, and init scripts; confirmed factory-unlocked bootloader (`ro.boot.flash.locked=0`).
-- [ ] **Phase 1**: Offline reverse engineering & hook-point mapping (`scripts/inspect_tbox_symbols.py`, `docs/ARCHITECTURE_AND_SYMBOLS.md`).
-- [ ] **Phase 2**: Forward & Reverse ARM32 hook shims + host unit/regression tests.
+- [x] **Phase 1**: Offline reverse engineering & hook-point mapping (`scripts/inspect_tbox_symbols.py`, `docs/ARCHITECTURE_AND_SYMBOLS.md`).
+- [ ] **Phase 2**: Forward & Reverse ARM32 hook shims + host unit/regression tests (IPC framing, stream routing, and IDR replay verified on host via `make test`).
 - [ ] **Phase 3**: Magisk module packaging and live Audi MHI2Q + Virtual Cockpit validation.
 
 ## Repository Layout
