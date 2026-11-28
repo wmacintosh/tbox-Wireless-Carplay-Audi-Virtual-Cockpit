@@ -1,0 +1,11 @@
+*.o
+*.so
+*.apk
+*.tar
+*.zip
+*.img
+tbox_dump/
+build/
+__pycache__/
+*.pyc
+.DS_Store
