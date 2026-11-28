@@ -3,6 +3,7 @@
 #endif
 
 #include "tbox_ipc.h"
+#include "tbox_cf.h"
 
 #include <arpa/inet.h>
 #include <pthread.h>
@@ -179,6 +180,91 @@ int tbox_fwd_get_display_info(tbox_display_info_t *out) {
 }
 
 #ifndef TBOX_HOST_TEST
+
+static tbox_cf_api_t g_cf;
+static __thread int t_in_hook = 0;
+
+static void tbox_fwd_get_alt_geometry(tbox_display_info_t *out) {
+    const char *fps_env = getenv("TBOX_ALT_MAX_FPS");
+    if (!tbox_fwd_get_display_info(out)) {
+        memset(out, 0, sizeof(*out));
+        snprintf(out->uuid, sizeof(out->uuid), "altScreen-audi-vc");
+        out->width_px = 1280;
+        out->height_px = 480;
+        out->width_mm = 276;
+        out->height_mm = 104;
+        out->max_fps = 60;
+    }
+    if (fps_env != NULL && atoi(fps_env) > 0) {
+        out->max_fps = (uint32_t)atoi(fps_env);
+    }
+}
+
+int AirPlayInfoArrayAddScreen(CFMutableArrayRef *ioArray, CFDictionaryRef screenDict) {
+    typedef int (*fn_t)(CFMutableArrayRef *, CFDictionaryRef);
+    static fn_t real_fn = NULL;
+    int rc;
+
+    if (!real_fn) {
+        real_fn = (fn_t)dlsym(RTLD_NEXT, "AirPlayInfoArrayAddScreen");
+    }
+    rc = real_fn ? real_fn(ioArray, screenDict) : -1;
+    if (rc != 0 || t_in_hook) {
+        return rc;
+    }
+
+    t_in_hook = 1;
+    tbox_cf_resolve(&g_cf);
+    if (g_cf.AirPlayAltScreenDictCreate && g_cf.CFArrayCreateMutable &&
+        g_cf.CFStringCreateWithCString && g_cf.CFArrayAppendValue && g_cf.CFRelease) {
+        tbox_display_info_t info;
+        CFMutableDictionaryRef alt_dict = NULL;
+        CFMutableArrayRef urls = g_cf.CFArrayCreateMutable(NULL, 0, NULL);
+        CFStringRef uuid_cf;
+        CFStringRef u1, u2;
+
+        tbox_fwd_get_alt_geometry(&info);
+        uuid_cf = g_cf.CFStringCreateWithCString(NULL, info.uuid, kCFStringEncodingUTF8);
+        u1 = g_cf.CFStringCreateWithCString(NULL, "maps:/car/instrumentcluster/map", kCFStringEncodingUTF8);
+        u2 = g_cf.CFStringCreateWithCString(NULL, "maps:/car/instrumentcluster/instructioncard", kCFStringEncodingUTF8);
+        if (urls && u1 && u2) {
+            g_cf.CFArrayAppendValue(urls, u1);
+            g_cf.CFArrayAppendValue(urls, u2);
+        }
+        if (uuid_cf && g_cf.AirPlayAltScreenDictCreate(&alt_dict, uuid_cf, info.width_px, info.height_px,
+                                                        info.width_mm, info.height_mm, info.max_fps, urls) == 0 &&
+            alt_dict != NULL) {
+            (void)real_fn(ioArray, alt_dict);
+            g_cf.CFRelease(alt_dict);
+        }
+        if (u1) g_cf.CFRelease(u1);
+        if (u2) g_cf.CFRelease(u2);
+        if (urls) g_cf.CFRelease(urls);
+        if (uuid_cf) g_cf.CFRelease(uuid_cf);
+    }
+    t_in_hook = 0;
+    return rc;
+}
+
+int AirPlayInfoArrayAddVideoStream(CFMutableArrayRef *ioArray, const char *uuid,
+                                   uint32_t type, uint32_t max_fps, uint32_t flags) {
+    typedef int (*fn_t)(CFMutableArrayRef *, const char *, uint32_t, uint32_t, uint32_t);
+    static fn_t real_fn = NULL;
+    int rc;
+
+    if (!real_fn) {
+        real_fn = (fn_t)dlsym(RTLD_NEXT, "AirPlayInfoArrayAddVideoStream");
+    }
+    rc = real_fn ? real_fn(ioArray, uuid, type, max_fps, flags) : -1;
+    if (rc == 0 && !t_in_hook && type == 110u) {
+        tbox_display_info_t info;
+        t_in_hook = 1;
+        tbox_fwd_get_alt_geometry(&info);
+        (void)real_fn(ioArray, info.uuid, 111u, info.max_fps, 1u);
+        t_in_hook = 0;
+    }
+    return rc;
+}
 
 int ScreenStreamStart(void *stream) {
     typedef int (*fn_t)(void *);

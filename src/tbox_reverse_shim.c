@@ -3,6 +3,7 @@
 #endif
 
 #include "tbox_ipc.h"
+#include "tbox_cf.h"
 
 #include <arpa/inet.h>
 #include <pthread.h>
@@ -26,6 +27,13 @@ typedef struct {
     uint16_t            bound_port;
     tbox_display_info_t display;
     int                 mmi_connected;
+    int                 mmi_sock;
+    uint16_t            mmi_port;
+    struct in_addr      mmi_ip;
+    int                 has_mmi_ip;
+    void               *pairing_session;
+    tbox_aes_ctr_ctx_t  aes_ctx;
+    int                 aes_ready;
     uint8_t            *sps_pps;
     size_t              sps_pps_len;
     uint8_t            *cached_idr;
@@ -42,6 +50,11 @@ static tbox_rev_state_t g_rev = {
     .running = 0,
     .bound_port = 0,
     .mmi_connected = 0,
+    .mmi_sock = -1,
+    .mmi_port = 0,
+    .has_mmi_ip = 0,
+    .pairing_session = NULL,
+    .aes_ready = 0,
     .sps_pps = NULL,
     .sps_pps_len = 0,
     .cached_idr = NULL,
@@ -62,10 +75,29 @@ static void tbox_rev_clear_buffers_locked(void) {
     g_rev.cached_idr_pts = 0;
 }
 
+void tbox_rev_build_video_hdr(uint8_t hdr[128], uint32_t payload_len,
+                              uint16_t pkt_type, uint64_t pts_ns) {
+    memset(hdr, 0, 128);
+    hdr[0] = (uint8_t)(payload_len & 0xFFu);
+    hdr[1] = (uint8_t)((payload_len >> 8) & 0xFFu);
+    hdr[2] = (uint8_t)((payload_len >> 16) & 0xFFu);
+    hdr[3] = (uint8_t)((payload_len >> 24) & 0xFFu);
+    hdr[4] = (uint8_t)(pkt_type & 0xFFu);
+    hdr[5] = (uint8_t)((pkt_type >> 8) & 0xFFu);
+    for (int i = 0; i < 8; i++) {
+        hdr[8 + i] = (uint8_t)((pts_ns >> (8 * i)) & 0xFFu);
+    }
+}
+
 void tbox_rev_init_state(const tbox_display_info_t *info, tbox_rev_send_fn_t send_fn, void *ctx) {
     pthread_mutex_lock(&g_rev.lock);
     tbox_rev_clear_buffers_locked();
     g_rev.mmi_connected = 0;
+    if (g_rev.mmi_sock >= 0) {
+        close(g_rev.mmi_sock);
+        g_rev.mmi_sock = -1;
+    }
+    g_rev.aes_ready = 0;
     if (info != NULL) {
         g_rev.display = *info;
     } else {
@@ -192,6 +224,11 @@ void tbox_rev_on_mmi_connected(void) {
 void tbox_rev_on_stop(void) {
     pthread_mutex_lock(&g_rev.lock);
     g_rev.mmi_connected = 0;
+    if (g_rev.mmi_sock >= 0) {
+        close(g_rev.mmi_sock);
+        g_rev.mmi_sock = -1;
+    }
+    g_rev.aes_ready = 0;
     tbox_rev_clear_buffers_locked();
     pthread_mutex_unlock(&g_rev.lock);
 }
@@ -361,9 +398,263 @@ void tbox_rev_stop_server(void) {
 
 #ifndef TBOX_HOST_TEST
 
+static tbox_cf_api_t g_cf;
+static __thread int t_in_cf_hook = 0;
+
+static int tbox_rev_mmi_send_encrypted(const uint8_t *data, size_t len, uint64_t pts_ns, void *ctx) {
+    uint8_t hdr128[128];
+    uint8_t *enc = NULL;
+    uint16_t pkt_type = (pts_ns == 0) ? 1u : 0u;
+    int fd;
+    int rc;
+
+    (void)ctx;
+    tbox_cf_resolve(&g_cf);
+    pthread_mutex_lock(&g_rev.lock);
+    fd = g_rev.mmi_sock;
+    if (fd < 0) {
+        pthread_mutex_unlock(&g_rev.lock);
+        return -1;
+    }
+    tbox_rev_build_video_hdr(hdr128, (uint32_t)len, pkt_type, pts_ns);
+    if (g_rev.aes_ready && g_cf.AES_CTR_Update && pkt_type == 0u) {
+        enc = (uint8_t *)malloc(len);
+        if (enc == NULL) {
+            pthread_mutex_unlock(&g_rev.lock);
+            return -1;
+        }
+        g_cf.AES_CTR_Update(&g_rev.aes_ctx, data, len, enc);
+        rc = tbox_rev_send_frame_scatter(fd, hdr128, enc, len);
+        free(enc);
+    } else {
+        rc = tbox_rev_send_frame_scatter(fd, hdr128, data, len);
+    }
+    pthread_mutex_unlock(&g_rev.lock);
+    return rc;
+}
+
+static void tbox_rev_open_mmi_stream(uint16_t port) {
+    struct sockaddr_in addr;
+    int fd;
+    uint8_t key[16];
+    uint8_t iv[16];
+
+    tbox_cf_resolve(&g_cf);
+    pthread_mutex_lock(&g_rev.lock);
+    if (!g_rev.has_mmi_ip || port == 0) {
+        pthread_mutex_unlock(&g_rev.lock);
+        return;
+    }
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr = g_rev.mmi_ip;
+
+    if (g_rev.pairing_session && g_cf.simGetStreamSecurityKeys && g_cf.AES_CTR_Init) {
+        if (g_cf.simGetStreamSecurityKeys(g_rev.pairing_session, "Media-Write-Key", "Media-Write-IV",
+                                          key, sizeof(key), iv, sizeof(iv)) == 0) {
+            g_cf.AES_CTR_Init(&g_rev.aes_ctx, key, iv);
+            g_rev.aes_ready = 1;
+        }
+    }
+    pthread_mutex_unlock(&g_rev.lock);
+
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        return;
+    }
+    tbox_set_nosigpipe(fd);
+    tbox_set_nodelay(fd);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return;
+    }
+
+    pthread_mutex_lock(&g_rev.lock);
+    if (g_rev.mmi_sock >= 0) {
+        close(g_rev.mmi_sock);
+    }
+    g_rev.mmi_sock = fd;
+    g_rev.mmi_port = port;
+    pthread_mutex_unlock(&g_rev.lock);
+
+    tbox_rev_on_mmi_connected();
+}
+
+int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
+    typedef int (*fn_t)(int, const struct sockaddr *, socklen_t);
+    static fn_t real_fn = NULL;
+    int rc;
+
+    if (!real_fn) {
+        real_fn = (fn_t)dlsym(RTLD_NEXT, "connect");
+    }
+    rc = real_fn ? real_fn(sockfd, addr, addrlen) : -1;
+    if (rc == 0 && addr != NULL && addr->sa_family == AF_INET) {
+        const struct sockaddr_in *sin = (const struct sockaddr_in *)addr;
+        if (sin->sin_addr.s_addr != htonl(INADDR_LOOPBACK)) {
+            pthread_mutex_lock(&g_rev.lock);
+            g_rev.mmi_ip = sin->sin_addr;
+            g_rev.has_mmi_ip = 1;
+            pthread_mutex_unlock(&g_rev.lock);
+        }
+    }
+    return rc;
+}
+
+int simGetStreamSecurityKeys(void *session, const char *key_salt, const char *iv_salt,
+                             uint8_t *out_key, size_t key_len, uint8_t *out_iv, size_t iv_len) {
+    typedef int (*fn_t)(void *, const char *, const char *, uint8_t *, size_t, uint8_t *, size_t);
+    static fn_t real_fn = NULL;
+    if (!real_fn) {
+        real_fn = (fn_t)dlsym(RTLD_NEXT, "simGetStreamSecurityKeys");
+    }
+    if (session != NULL) {
+        pthread_mutex_lock(&g_rev.lock);
+        g_rev.pairing_session = session;
+        pthread_mutex_unlock(&g_rev.lock);
+    }
+    return real_fn ? real_fn(session, key_salt, iv_salt, out_key, key_len, out_iv, iv_len) : -1;
+}
+
+CFTypeRef CFBinaryPlistV0CreateWithData(CFAllocatorRef alloc, const uint8_t *bytes, size_t len, int *outErr) {
+    typedef CFTypeRef (*fn_t)(CFAllocatorRef, const uint8_t *, size_t, int *);
+    static fn_t real_fn = NULL;
+    CFTypeRef plist;
+
+    if (!real_fn) {
+        real_fn = (fn_t)dlsym(RTLD_NEXT, "CFBinaryPlistV0CreateWithData");
+    }
+    plist = real_fn ? real_fn(alloc, bytes, len, outErr) : NULL;
+    if (plist == NULL || t_in_cf_hook) {
+        return plist;
+    }
+
+    t_in_cf_hook = 1;
+    tbox_cf_resolve(&g_cf);
+    if (g_cf.CFGetTypeID && g_cf.CFDictionaryGetTypeID && g_cf.CFArrayGetTypeID &&
+        g_cf.CFDictionaryGetTypedValue && g_cf.CFArrayGetCount &&
+        g_cf.CFArrayGetTypedValueAtIndex && g_cf.CFDictionaryGetInt64 &&
+        g_cf.CFDictionaryGetCString && g_cf.CFStringCreateWithCString && g_cf.CFRelease) {
+        if (g_cf.CFGetTypeID(plist) == g_cf.CFDictionaryGetTypeID()) {
+            CFStringRef k_displays = g_cf.CFStringCreateWithCString(NULL, "displays", kCFStringEncodingUTF8);
+            CFStringRef k_streams = g_cf.CFStringCreateWithCString(NULL, "streams", kCFStringEncodingUTF8);
+            CFArrayRef displays = k_displays ? (CFArrayRef)g_cf.CFDictionaryGetTypedValue(plist, k_displays, g_cf.CFArrayGetTypeID(), NULL) : NULL;
+            CFArrayRef streams = k_streams ? (CFArrayRef)g_cf.CFDictionaryGetTypedValue(plist, k_streams, g_cf.CFArrayGetTypeID(), NULL) : NULL;
+
+            if (displays && g_cf.CFArrayGetCount(displays) >= 2) {
+                CFDictionaryRef d1 = (CFDictionaryRef)g_cf.CFArrayGetTypedValueAtIndex(displays, 1, g_cf.CFDictionaryGetTypeID(), NULL);
+                if (d1) {
+                    CFStringRef k_uuid = g_cf.CFStringCreateWithCString(NULL, "uuid", kCFStringEncodingUTF8);
+                    CFStringRef k_w = g_cf.CFStringCreateWithCString(NULL, "widthPixels", kCFStringEncodingUTF8);
+                    CFStringRef k_h = g_cf.CFStringCreateWithCString(NULL, "heightPixels", kCFStringEncodingUTF8);
+                    CFStringRef k_wm = g_cf.CFStringCreateWithCString(NULL, "widthPhysical", kCFStringEncodingUTF8);
+                    CFStringRef k_hm = g_cf.CFStringCreateWithCString(NULL, "heightPhysical", kCFStringEncodingUTF8);
+                    CFStringRef k_fps = g_cf.CFStringCreateWithCString(NULL, "maxFPS", kCFStringEncodingUTF8);
+                    tbox_display_info_t info;
+                    memset(&info, 0, sizeof(info));
+                    if (k_uuid) {
+                        (void)g_cf.CFDictionaryGetCString(d1, k_uuid, info.uuid, sizeof(info.uuid), NULL);
+                    }
+                    if (info.uuid[0] != '\0') {
+                        info.width_px = k_w ? (uint32_t)g_cf.CFDictionaryGetInt64(d1, k_w, NULL) : 1280u;
+                        info.height_px = k_h ? (uint32_t)g_cf.CFDictionaryGetInt64(d1, k_h, NULL) : 480u;
+                        info.width_mm = k_wm ? (uint32_t)g_cf.CFDictionaryGetInt64(d1, k_wm, NULL) : 276u;
+                        info.height_mm = k_hm ? (uint32_t)g_cf.CFDictionaryGetInt64(d1, k_hm, NULL) : 104u;
+                        info.max_fps = k_fps ? (uint32_t)g_cf.CFDictionaryGetInt64(d1, k_fps, NULL) : 60u;
+                        pthread_mutex_lock(&g_rev.lock);
+                        g_rev.display = info;
+                        pthread_mutex_unlock(&g_rev.lock);
+                    }
+                    if (k_uuid) g_cf.CFRelease(k_uuid);
+                    if (k_w) g_cf.CFRelease(k_w);
+                    if (k_h) g_cf.CFRelease(k_h);
+                    if (k_wm) g_cf.CFRelease(k_wm);
+                    if (k_hm) g_cf.CFRelease(k_hm);
+                    if (k_fps) g_cf.CFRelease(k_fps);
+                }
+            }
+
+            if (streams) {
+                CFIndex n = g_cf.CFArrayGetCount(streams);
+                CFStringRef k_type = g_cf.CFStringCreateWithCString(NULL, "type", kCFStringEncodingUTF8);
+                CFStringRef k_port = g_cf.CFStringCreateWithCString(NULL, "dataPort", kCFStringEncodingUTF8);
+                for (CFIndex i = 0; i < n; i++) {
+                    CFDictionaryRef s = (CFDictionaryRef)g_cf.CFArrayGetTypedValueAtIndex(streams, i, g_cf.CFDictionaryGetTypeID(), NULL);
+                    if (s && k_type && k_port && g_cf.CFDictionaryGetInt64(s, k_type, NULL) == 111) {
+                        uint16_t dport = (uint16_t)g_cf.CFDictionaryGetInt64(s, k_port, NULL);
+                        if (dport > 0) {
+                            tbox_rev_open_mmi_stream(dport);
+                        }
+                    }
+                }
+                if (k_type) g_cf.CFRelease(k_type);
+                if (k_port) g_cf.CFRelease(k_port);
+            }
+
+            if (k_displays) g_cf.CFRelease(k_displays);
+            if (k_streams) g_cf.CFRelease(k_streams);
+        }
+    }
+    t_in_cf_hook = 0;
+    return plist;
+}
+
+CFDataRef CFBinaryPlistV0Create(CFTypeRef obj, int *outErr) {
+    typedef CFDataRef (*fn_t)(CFTypeRef, int *);
+    static fn_t real_fn = NULL;
+
+    if (!real_fn) {
+        real_fn = (fn_t)dlsym(RTLD_NEXT, "CFBinaryPlistV0Create");
+    }
+    if (obj != NULL && !t_in_cf_hook) {
+        t_in_cf_hook = 1;
+        tbox_cf_resolve(&g_cf);
+        if (g_cf.CFGetTypeID && g_cf.CFDictionaryGetTypeID && g_cf.CFArrayGetTypeID &&
+            g_cf.CFDictionaryGetTypedValue && g_cf.CFArrayGetCount &&
+            g_cf.CFArrayGetTypedValueAtIndex && g_cf.CFDictionaryGetInt64 &&
+            g_cf.CFDictionaryCreateMutable && g_cf.CFDictionarySetInt64 &&
+            g_cf.CFDictionarySetCString && g_cf.CFArrayAppendValue &&
+            g_cf.CFStringCreateWithCString && g_cf.CFRelease) {
+            if (g_cf.CFGetTypeID(obj) == g_cf.CFDictionaryGetTypeID()) {
+                CFStringRef k_streams = g_cf.CFStringCreateWithCString(NULL, "streams", kCFStringEncodingUTF8);
+                CFMutableArrayRef streams = k_streams ? (CFMutableArrayRef)g_cf.CFDictionaryGetTypedValue(obj, k_streams, g_cf.CFArrayGetTypeID(), NULL) : NULL;
+                if (streams && g_cf.CFArrayGetCount(streams) == 1) {
+                    CFDictionaryRef s0 = (CFDictionaryRef)g_cf.CFArrayGetTypedValueAtIndex(streams, 0, g_cf.CFDictionaryGetTypeID(), NULL);
+                    CFStringRef k_type = g_cf.CFStringCreateWithCString(NULL, "type", kCFStringEncodingUTF8);
+                    if (s0 && k_type && g_cf.CFDictionaryGetInt64(s0, k_type, NULL) == 110) {
+                        char alt_uuid[64];
+                        pthread_mutex_lock(&g_rev.lock);
+                        memcpy(alt_uuid, g_rev.display.uuid, sizeof(alt_uuid));
+                        pthread_mutex_unlock(&g_rev.lock);
+                        if (alt_uuid[0] != '\0') {
+                            CFMutableDictionaryRef s111 = g_cf.CFDictionaryCreateMutable(NULL, 0, NULL, NULL);
+                            CFStringRef k_duuid = g_cf.CFStringCreateWithCString(NULL, "displayUUID", kCFStringEncodingUTF8);
+                            CFStringRef k_scid = g_cf.CFStringCreateWithCString(NULL, "streamConnectionID", kCFStringEncodingUTF8);
+                            if (s111 && k_duuid && k_scid) {
+                                g_cf.CFDictionarySetInt64(s111, k_type, 111);
+                                g_cf.CFDictionarySetCString(s111, k_duuid, alt_uuid, strlen(alt_uuid));
+                                g_cf.CFDictionarySetInt64(s111, k_scid, 0x11100001);
+                                g_cf.CFArrayAppendValue(streams, s111);
+                            }
+                            if (s111) g_cf.CFRelease(s111);
+                            if (k_duuid) g_cf.CFRelease(k_duuid);
+                            if (k_scid) g_cf.CFRelease(k_scid);
+                        }
+                    }
+                    if (k_type) g_cf.CFRelease(k_type);
+                }
+                if (k_streams) g_cf.CFRelease(k_streams);
+            }
+        }
+        t_in_cf_hook = 0;
+    }
+    return real_fn ? real_fn(obj, outErr) : NULL;
+}
+
 __attribute__((constructor))
 static void tbox_rev_ctor(void) {
-    tbox_rev_init_state(NULL, NULL, NULL);
+    tbox_rev_init_state(NULL, tbox_rev_mmi_send_encrypted, NULL);
     (void)tbox_rev_start_server((uint16_t)TBOX_IPC_DEFAULT_PORT, NULL);
 }
 

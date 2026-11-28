@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 /* Forward shim test API */
@@ -22,6 +23,8 @@ void tbox_rev_stop_server(void);
 void tbox_rev_on_mmi_connected(void);
 void tbox_rev_on_stop(void);
 int  tbox_rev_has_cached_idr(void);
+void tbox_rev_build_video_hdr(uint8_t hdr[128], uint32_t payload_len, uint16_t pkt_type, uint64_t pts_ns);
+int  tbox_rev_send_frame_scatter(int mmi_fd, const uint8_t hdr128[128], const uint8_t *payload, size_t payload_len);
 
 typedef struct {
     int      calls;
@@ -131,9 +134,32 @@ static void test_loopback_ipc_and_idr_replay(void) {
     printf("[PASS] test_loopback_ipc_and_idr_replay\n");
 }
 
+static void test_video_header_and_scatter_send(void) {
+    int sv[2];
+    uint8_t hdr[128];
+    const uint8_t payload[] = {0x00, 0x00, 0x00, 0x02, 0x65, 0x88};
+    uint8_t rx[128 + sizeof(payload)];
+    const uint64_t pts = 0x0102030405060708ULL;
+
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    tbox_rev_build_video_hdr(hdr, (uint32_t)sizeof(payload), 1u, pts);
+    assert(tbox_rev_send_frame_scatter(sv[0], hdr, payload, sizeof(payload)) == 0);
+    assert(tbox_recv_all(sv[1], rx, sizeof(rx)) == 0);
+
+    assert(rx[0] == sizeof(payload) && rx[1] == 0 && rx[2] == 0 && rx[3] == 0);
+    assert(rx[4] == 1 && rx[5] == 0);
+    assert(rx[8] == 0x08 && rx[15] == 0x01);
+    assert(memcmp(rx + 128, payload, sizeof(payload)) == 0);
+
+    close(sv[0]);
+    close(sv[1]);
+    printf("[PASS] test_video_header_and_scatter_send\n");
+}
+
 int main(void) {
     test_avcc_idr_detection();
     test_loopback_ipc_and_idr_replay();
+    test_video_header_and_scatter_send();
     printf("ALL TBOX HOST TESTS PASSED\n");
     return 0;
 }
