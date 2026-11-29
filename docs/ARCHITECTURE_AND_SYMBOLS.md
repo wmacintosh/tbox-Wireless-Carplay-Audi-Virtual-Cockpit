@@ -41,10 +41,12 @@ All CarPlay binaries and shared libraries (`sdCarplaySvc`, `sd_carplay`, `libSdB
 
 ## 4. Deployment Strategy
 
-- Bootloader state from `getprop`:
+- Bootloader & security state from `getprop` / `getenforce`:
   - `ro.boot.flash.locked = 0`
   - `ro.boot.vbmeta.device_state = unlocked`
   - `ro.boot.verifiedbootstate = orange`
-  - `ro.boot.slot_suffix = _a`
+  - `getenforce = Permissive` (no SELinux denials blocking `LD_PRELOAD` or `127.0.0.1:49111`)
+  - Android 13 `init_boot` layout: `init_boot.img` (`HEADER_VER 4`, `lz4_legacy` ramdisk) is the Magisk patch target (`boot.img` has `ramdisk_size = 0`).
+- Verified Audi MHI2Q Virtual Cockpit `/info` display UUID (from `carplay_revers_info.log`): `C1057E12-A0D1-4E20-B0C0-1057E12A0D10`.
 - `OTA.apk` uses standard Android A/B `update_engine` (`payload.bin`), and `install_suding_so.sh` is unused by `init.rc` / `sd-reverse.sh`.
-- Because the bootloader is already unlocked, a **Magisk module** (via a Magisk-patched `boot.img`) can bind-mount patched `libSdBridge.so` and `SpeedPlay` libraries without modifying `/system` or `/vendor` directly.
+- Because the bootloader is already unlocked, a **Magisk module** (via a Magisk-patched `init_boot.img`) bind-mounts patched `libtbox_forward_shim.so`, `libtbox_reverse_shim.so`, `sd-link.sh`, and `sd-reverse.sh` without modifying `/system` or `/vendor` directly. See `docs/ROOT_AND_FLASH_GUIDE.md`.
