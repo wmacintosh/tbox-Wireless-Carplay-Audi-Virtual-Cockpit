@@ -13,7 +13,7 @@ build_with_ndk() {
   "$cc" -shared -fPIC -O2 -Wall -Wextra -Werror -I"$ROOT_DIR/include" \
     "$ROOT_DIR/src/tbox_forward_shim.c" -ldl -o "$OUT_DIR/libtbox_forward_shim.so"
   "$cc" -shared -fPIC -O2 -Wall -Wextra -Werror -I"$ROOT_DIR/include" \
-    "$ROOT_DIR/src/tbox_reverse_shim.c" -ldl -o "$OUT_DIR/libtbox_reverse_shim.so"
+    "$ROOT_DIR/src/tbox_reverse_shim.c" -Wl,--no-undefined -ldl -llog -o "$OUT_DIR/libtbox_reverse_shim.so"
 }
 
 if [[ -n "${ANDROID_NDK_HOME:-}" ]]; then
@@ -32,7 +32,7 @@ else
     fi
     echo "Using compiler: $CC_BIN"
     "$CC_BIN" -shared -fPIC -O2 -Wall -Wextra -Werror -Iinclude src/tbox_forward_shim.c -ldl -llog -o build/libtbox_forward_shim.so
-    "$CC_BIN" -shared -fPIC -O2 -Wall -Wextra -Werror -Iinclude src/tbox_reverse_shim.c -ldl -llog -o build/libtbox_reverse_shim.so
+    "$CC_BIN" -shared -fPIC -O2 -Wall -Wextra -Werror -Iinclude src/tbox_reverse_shim.c -Wl,--no-undefined -ldl -llog -o build/libtbox_reverse_shim.so
   '
 fi
 
@@ -41,10 +41,17 @@ cp "$OUT_DIR/libtbox_reverse_shim.so" "$MOD_VENDOR_LIB_DIR/libtbox_reverse_shim.
 echo "=== Auditing ELF DT_NEEDED ==="
 for so in "$OUT_DIR/libtbox_forward_shim.so" "$OUT_DIR/libtbox_reverse_shim.so"; do
   echo "--- $(basename "$so") ---"
-  /usr/bin/objdump -p "$so" | grep NEEDED
+  if command -v llvm-readelf >/dev/null 2>&1; then
+    llvm-readelf -d "$so"
+  elif command -v readelf >/dev/null 2>&1; then
+    readelf -d "$so"
+  else
+    echo "No readelf available; --no-undefined enforces reverse shim linkage."
+  fi
 done
 
 echo "=== Packaging Magisk module zip ==="
 rm -f "$OUT_DIR/tbox_audi_vc_carplay_magisk.zip"
 (cd "$ROOT_DIR/magisk_module" && zip -r "$OUT_DIR/tbox_audi_vc_carplay_magisk.zip" .)
 unzip -l "$OUT_DIR/tbox_audi_vc_carplay_magisk.zip"
+

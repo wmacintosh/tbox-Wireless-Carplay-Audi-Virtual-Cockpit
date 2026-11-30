@@ -106,7 +106,7 @@ void tbox_rev_init_state(const tbox_display_info_t *info, tbox_rev_send_fn_t sen
         g_rev.display = *info;
     } else {
         memset(&g_rev.display, 0, sizeof(g_rev.display));
-        snprintf(g_rev.display.uuid, sizeof(g_rev.display.uuid), "altScreen-audi-vc");
+        /* An empty UUID means no verified Audi secondary display yet. */
         g_rev.display.width_px = 1280;
         g_rev.display.height_px = 480;
         g_rev.display.width_mm = 276;
@@ -405,6 +405,11 @@ void tbox_rev_stop_server(void) {
 static tbox_cf_api_t g_cf;
 static __thread int t_in_cf_hook = 0;
 
+static int tbox_rev_vc_enabled(void) {
+    const char *value = getenv("TBOX_VC_ENABLE");
+    return value != NULL && strcmp(value, "1") == 0;
+}
+
 static int tbox_rev_mmi_send_encrypted(const uint8_t *data, size_t len, uint64_t pts_ns, void *ctx) {
     uint8_t hdr128[128];
     uint8_t *enc = NULL;
@@ -442,6 +447,7 @@ static void tbox_rev_open_mmi_stream(uint16_t port) {
     int fd;
     uint8_t key[16];
     uint8_t iv[16];
+    void *pairing_session;
 
     tbox_cf_resolve(&g_cf);
     pthread_mutex_lock(&g_rev.lock);
@@ -454,14 +460,19 @@ static void tbox_rev_open_mmi_stream(uint16_t port) {
     addr.sin_port = htons(port);
     addr.sin_addr = g_rev.mmi_ip;
 
-    if (g_rev.pairing_session && g_cf.simGetStreamSecurityKeys && g_cf.AES_CTR_Init) {
-        if (g_cf.simGetStreamSecurityKeys(g_rev.pairing_session, "Media-Write-Key", "Media-Write-IV",
+    pairing_session = g_rev.pairing_session;
+    pthread_mutex_unlock(&g_rev.lock);
+
+    /* Never call external library code with our state mutex held. */
+    if (pairing_session && g_cf.simGetStreamSecurityKeys && g_cf.AES_CTR_Init) {
+        if (g_cf.simGetStreamSecurityKeys(pairing_session, "Media-Write-Key", "Media-Write-IV",
                                           key, sizeof(key), iv, sizeof(iv)) == 0) {
+            pthread_mutex_lock(&g_rev.lock);
             g_cf.AES_CTR_Init(&g_rev.aes_ctx, key, iv);
             g_rev.aes_ready = 1;
+            pthread_mutex_unlock(&g_rev.lock);
         }
     }
-    pthread_mutex_unlock(&g_rev.lock);
 
     fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) {
@@ -530,7 +541,7 @@ CFTypeRef CFBinaryPlistV0CreateWithData(CFAllocatorRef alloc, const uint8_t *byt
         real_fn = (fn_t)dlsym(RTLD_NEXT, "CFBinaryPlistV0CreateWithData");
     }
     plist = real_fn ? real_fn(alloc, bytes, len, outErr) : NULL;
-    if (plist == NULL || t_in_cf_hook) {
+    if (plist == NULL || t_in_cf_hook || !tbox_rev_vc_enabled()) {
         return plist;
     }
 
@@ -614,7 +625,7 @@ CFDataRef CFBinaryPlistV0Create(CFTypeRef obj, int *outErr) {
     if (!real_fn) {
         real_fn = (fn_t)dlsym(RTLD_NEXT, "CFBinaryPlistV0Create");
     }
-    if (obj != NULL && !t_in_cf_hook) {
+    if (obj != NULL && !t_in_cf_hook && tbox_rev_vc_enabled()) {
         t_in_cf_hook = 1;
         tbox_cf_resolve(&g_cf);
         if (g_cf.CFGetTypeID && g_cf.CFDictionaryGetTypeID && g_cf.CFArrayGetTypeID &&
@@ -664,6 +675,10 @@ __attribute__((constructor))
 static void tbox_rev_ctor(void) {
     /* Prevent 64-bit child processes (e.g. /system/bin/sh via system()) from inheriting 32-bit LD_PRELOAD. */
     unsetenv("LD_PRELOAD");
+    if (!tbox_rev_vc_enabled()) {
+        TBOX_REV_LOG("passthrough mode: stock handshake, VC hooks disabled");
+        return;
+    }
     tbox_rev_init_state(NULL, tbox_rev_mmi_send_encrypted, NULL);
     int rc = tbox_rev_start_server((uint16_t)TBOX_IPC_DEFAULT_PORT, NULL);
     TBOX_REV_LOG("ctor loaded, ipc server port=%u rc=%d", (unsigned)TBOX_IPC_DEFAULT_PORT, rc);
@@ -699,3 +714,4 @@ void carplay_reverse_client_teardown(void) {
 }
 
 #endif /* !TBOX_HOST_TEST */
+

@@ -1,6 +1,7 @@
 id=tbox_audi_vc_carplay
 name=Carlinkit TBox Audi Virtual Cockpit CarPlay
-version=v0.1.0-alpha
-versionCode=1
+version=v0.1.1-recovery
+versionCode=2
 author=wmacintosh
-description=Enables dual-screen Wireless CarPlay (altScreen / stream 111) on the Audi Virtual Cockpit for Carlinkit CPC200-TboxPlus.
+description=Recovery build: preserves stock CarPlay negotiation by default; experimental VC hooks disabled.
+

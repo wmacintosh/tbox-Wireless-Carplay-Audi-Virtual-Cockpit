@@ -89,8 +89,10 @@ static inline void tbox_cf_resolve(tbox_cf_api_t *api) {
     api->AirPlayAltScreenDictCreate = dlsym(RTLD_DEFAULT, "AirPlayAltScreenDictCreate");
     api->AirPlayInfoArrayAddScreen = dlsym(RTLD_DEFAULT, "AirPlayInfoArrayAddScreen");
     api->AirPlayInfoArrayAddVideoStream = dlsym(RTLD_DEFAULT, "AirPlayInfoArrayAddVideoStream");
-    api->simGetStreamSecurityKeys = dlsym(RTLD_DEFAULT, "simGetStreamSecurityKeys");
+    /* Skip our interposer: RTLD_DEFAULT can resolve back to the hook. */
+    api->simGetStreamSecurityKeys = dlsym(RTLD_NEXT, "simGetStreamSecurityKeys");
 }
 #endif
 
 #endif /* TBOX_CF_H */
+
