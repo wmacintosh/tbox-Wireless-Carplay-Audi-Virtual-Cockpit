@@ -3,8 +3,9 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 OUT_DIR="$ROOT_DIR/build"
-MOD_LIB_DIR="$ROOT_DIR/magisk_module/system/lib"
-mkdir -p "$OUT_DIR" "$MOD_LIB_DIR"
+MOD_VENDOR_LIB_DIR="$ROOT_DIR/magisk_module/system/vendor/lib"
+mkdir -p "$OUT_DIR" "$MOD_VENDOR_LIB_DIR"
+rm -f "$ROOT_DIR/magisk_module/system/bin/sd-link.sh" "$ROOT_DIR/magisk_module/system/lib/libtbox_reverse_shim.so" "$ROOT_DIR/magisk_module/system/lib/libtbox_forward_shim.so"
 
 build_with_ndk() {
   local cc="$1"
@@ -30,13 +31,12 @@ else
       CC_BIN=$(find / -name "armv7a-linux-androideabi*-clang" 2>/dev/null | sort -V | tail -n 1)
     fi
     echo "Using compiler: $CC_BIN"
-    "$CC_BIN" -shared -fPIC -O2 -Wall -Wextra -Werror -Iinclude src/tbox_forward_shim.c -ldl -o build/libtbox_forward_shim.so
-    "$CC_BIN" -shared -fPIC -O2 -Wall -Wextra -Werror -Iinclude src/tbox_reverse_shim.c -ldl -o build/libtbox_reverse_shim.so
+    "$CC_BIN" -shared -fPIC -O2 -Wall -Wextra -Werror -Iinclude src/tbox_forward_shim.c -ldl -llog -o build/libtbox_forward_shim.so
+    "$CC_BIN" -shared -fPIC -O2 -Wall -Wextra -Werror -Iinclude src/tbox_reverse_shim.c -ldl -llog -o build/libtbox_reverse_shim.so
   '
 fi
 
-cp "$OUT_DIR/libtbox_forward_shim.so" "$MOD_LIB_DIR/libtbox_forward_shim.so"
-cp "$OUT_DIR/libtbox_reverse_shim.so" "$MOD_LIB_DIR/libtbox_reverse_shim.so"
+cp "$OUT_DIR/libtbox_reverse_shim.so" "$MOD_VENDOR_LIB_DIR/libtbox_reverse_shim.so"
 
 echo "=== Auditing ELF DT_NEEDED ==="
 for so in "$OUT_DIR/libtbox_forward_shim.so" "$OUT_DIR/libtbox_reverse_shim.so"; do

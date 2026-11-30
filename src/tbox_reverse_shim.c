@@ -14,6 +14,10 @@
 
 #ifndef TBOX_HOST_TEST
 #include <dlfcn.h>
+#include <android/log.h>
+#define TBOX_REV_LOG(...) __android_log_print(ANDROID_LOG_INFO, "TBOX_REV", __VA_ARGS__)
+#else
+#define TBOX_REV_LOG(...) do {} while (0)
 #endif
 
 typedef int (*tbox_rev_send_fn_t)(const uint8_t *data, size_t len, uint64_t pts_ns, void *ctx);
@@ -565,6 +569,8 @@ CFTypeRef CFBinaryPlistV0CreateWithData(CFAllocatorRef alloc, const uint8_t *byt
                         pthread_mutex_lock(&g_rev.lock);
                         g_rev.display = info;
                         pthread_mutex_unlock(&g_rev.lock);
+                        TBOX_REV_LOG("captured altScreen uuid=%s %ux%u maxFPS=%u",
+                                     info.uuid, info.width_px, info.height_px, info.max_fps);
                     }
                     if (k_uuid) g_cf.CFRelease(k_uuid);
                     if (k_w) g_cf.CFRelease(k_w);
@@ -583,6 +589,7 @@ CFTypeRef CFBinaryPlistV0CreateWithData(CFAllocatorRef alloc, const uint8_t *byt
                     CFDictionaryRef s = (CFDictionaryRef)g_cf.CFArrayGetTypedValueAtIndex(streams, i, g_cf.CFDictionaryGetTypeID(), NULL);
                     if (s && k_type && k_port && g_cf.CFDictionaryGetInt64(s, k_type, NULL) == 111) {
                         uint16_t dport = (uint16_t)g_cf.CFDictionaryGetInt64(s, k_port, NULL);
+                        TBOX_REV_LOG("SETUP reply stream 111 dataPort=%u", (unsigned)dport);
                         if (dport > 0) {
                             tbox_rev_open_mmi_stream(dport);
                         }
@@ -636,6 +643,7 @@ CFDataRef CFBinaryPlistV0Create(CFTypeRef obj, int *outErr) {
                                 g_cf.CFDictionarySetCString(s111, k_duuid, alt_uuid, strlen(alt_uuid));
                                 g_cf.CFDictionarySetInt64(s111, k_scid, 0x11100001);
                                 g_cf.CFArrayAppendValue(streams, s111);
+                                TBOX_REV_LOG("injected stream 111 into SETUP uuid=%s", alt_uuid);
                             }
                             if (s111) g_cf.CFRelease(s111);
                             if (k_duuid) g_cf.CFRelease(k_duuid);
@@ -654,8 +662,11 @@ CFDataRef CFBinaryPlistV0Create(CFTypeRef obj, int *outErr) {
 
 __attribute__((constructor))
 static void tbox_rev_ctor(void) {
+    /* Prevent 64-bit child processes (e.g. /system/bin/sh via system()) from inheriting 32-bit LD_PRELOAD. */
+    unsetenv("LD_PRELOAD");
     tbox_rev_init_state(NULL, tbox_rev_mmi_send_encrypted, NULL);
-    (void)tbox_rev_start_server((uint16_t)TBOX_IPC_DEFAULT_PORT, NULL);
+    int rc = tbox_rev_start_server((uint16_t)TBOX_IPC_DEFAULT_PORT, NULL);
+    TBOX_REV_LOG("ctor loaded, ipc server port=%u rc=%d", (unsigned)TBOX_IPC_DEFAULT_PORT, rc);
 }
 
 __attribute__((destructor))

@@ -104,7 +104,6 @@ else
 	echo '1' > /config/usb_gadget/g1/configs/b.1/MaxPower
 
 	export LD_LIBRARY_PATH=/system/lib:/system/lib64:/apex/com.android.i18n/lib
-	export LD_PRELOAD=/system/lib/libtbox_reverse_shim.so
 	$EXE_PATH/sd_mdnsd&
-	$EXE_PATH/sdCarplaySvc -c $CHANNEL
+	LD_PRELOAD=/vendor/lib/libtbox_reverse_shim.so $EXE_PATH/sdCarplaySvc -c $CHANNEL
 fi

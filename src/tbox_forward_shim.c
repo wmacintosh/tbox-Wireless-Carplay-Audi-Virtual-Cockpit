@@ -181,6 +181,12 @@ int tbox_fwd_get_display_info(tbox_display_info_t *out) {
 
 #ifndef TBOX_HOST_TEST
 
+__attribute__((constructor))
+static void tbox_fwd_ctor(void) {
+    /* Prevent 64-bit child processes (e.g. /system/bin/sh via system()) from inheriting 32-bit LD_PRELOAD. */
+    unsetenv("LD_PRELOAD");
+}
+
 static tbox_cf_api_t g_cf;
 static __thread int t_in_hook = 0;
 
