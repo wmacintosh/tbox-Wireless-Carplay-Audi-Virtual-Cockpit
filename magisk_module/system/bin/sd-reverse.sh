@@ -105,7 +105,9 @@ else
 
 	export LD_LIBRARY_PATH=/system/lib:/system/lib64:/apex/com.android.i18n/lib
 	$EXE_PATH/sd_mdnsd&
-	# Preserve stock negotiation until explicitly enabled for a diagnostic test.
-	TBOX_VC_ENABLE=0 LD_PRELOAD=/vendor/lib/libtbox_reverse_shim.so $EXE_PATH/sdCarplaySvc -c $CHANNEL
+	cp /vendor/bin/sdCarplaySvc /data/local/tmp/sdCarplaySvc
+	chmod 755 /data/local/tmp/sdCarplaySvc
+	unset LD_LIBRARY_PATH
+	TBOX_VC_ENABLE=1 LD_PRELOAD=/system/lib/libtbox_reverse_shim.so /data/local/tmp/sdCarplaySvc -c $CHANNEL
 fi
 

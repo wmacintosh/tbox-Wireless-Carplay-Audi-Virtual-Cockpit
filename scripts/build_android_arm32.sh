@@ -3,9 +3,10 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 OUT_DIR="$ROOT_DIR/build"
-MOD_VENDOR_LIB_DIR="$ROOT_DIR/magisk_module/system/vendor/lib"
-mkdir -p "$OUT_DIR" "$MOD_VENDOR_LIB_DIR"
-rm -f "$ROOT_DIR/magisk_module/system/bin/sd-link.sh" "$ROOT_DIR/magisk_module/system/lib/libtbox_reverse_shim.so" "$ROOT_DIR/magisk_module/system/lib/libtbox_forward_shim.so"
+MOD_LIB_DIR="$ROOT_DIR/magisk_module/system/lib"
+mkdir -p "$OUT_DIR" "$MOD_LIB_DIR"
+rm -rf "$ROOT_DIR/magisk_module/system/vendor"
+rm -f "$ROOT_DIR/magisk_module/system/bin/sd-link.sh" "$MOD_LIB_DIR/libtbox_forward_shim.so"
 
 build_with_ndk() {
   local cc="$1"
@@ -36,7 +37,7 @@ else
   '
 fi
 
-cp "$OUT_DIR/libtbox_reverse_shim.so" "$MOD_VENDOR_LIB_DIR/libtbox_reverse_shim.so"
+cp "$OUT_DIR/libtbox_reverse_shim.so" "$MOD_LIB_DIR/libtbox_reverse_shim.so"
 
 echo "=== Auditing ELF DT_NEEDED ==="
 for so in "$OUT_DIR/libtbox_forward_shim.so" "$OUT_DIR/libtbox_reverse_shim.so"; do

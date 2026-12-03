@@ -1,7 +1,14 @@
 CC ?= clang
 CFLAGS ?= -Wall -Wextra -Werror -O2 -Iinclude -pthread
 
-.PHONY: test test-net inspect clean
+.PHONY: test test-net test-observe inspect clean
+
+test-observe: build/test_observe
+	./build/test_observe
+
+build/test_observe: tests/test_observe.cpp zygisk_probe/jni/observe.h include/tbox_ipc.h
+	mkdir -p build
+	c++ -std=c++17 -Wall -Wextra -Werror -O2 -Iinclude -pthread tests/test_observe.cpp -o $@
 
 test-net: build/test_net
 	./build/test_net

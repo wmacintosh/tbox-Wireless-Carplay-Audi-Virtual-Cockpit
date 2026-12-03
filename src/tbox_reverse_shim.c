@@ -23,6 +23,8 @@
 
 typedef int (*tbox_rev_send_fn_t)(const uint8_t *data, size_t len, uint64_t pts_ns, void *ctx);
 
+#define TBOX_VC_STREAM_CONN_ID 0x11100001ULL
+
 typedef struct {
     pthread_mutex_t     lock;
     int                 listen_fd;
@@ -37,7 +39,8 @@ typedef struct {
     struct sockaddr_storage mmi_peer;
     socklen_t           mmi_peer_len;
     int                 has_mmi_ip;
-    void               *pairing_session;
+    uint8_t             session_key[16];
+    int                 has_session_key;
     tbox_aes_ctr_ctx_t  aes_ctx;
     int                 aes_ready;
     uint8_t            *sps_pps;
@@ -59,7 +62,7 @@ static tbox_rev_state_t g_rev = {
     .mmi_sock = -1,
     .mmi_port = 0,
     .has_mmi_ip = 0,
-    .pairing_session = NULL,
+    .has_session_key = 0,
     .aes_ready = 0,
     .sps_pps = NULL,
     .sps_pps_len = 0,
@@ -428,6 +431,12 @@ static int tbox_rev_mmi_send_encrypted(const uint8_t *data, size_t len, uint64_t
         return -1;
     }
     tbox_rev_build_video_hdr(hdr128, (uint32_t)len, pkt_type, pts_ns);
+    if (pkt_type == 1u) {
+        float w = g_rev.display.width_px ? (float)g_rev.display.width_px : 1440.0f;
+        float h = g_rev.display.height_px ? (float)g_rev.display.height_px : 542.0f;
+        memcpy(hdr128 + 16, &w, sizeof(w));
+        memcpy(hdr128 + 20, &h, sizeof(h));
+    }
     if (g_rev.aes_ready && g_cf.AES_CTR_Update && pkt_type == 0u) {
         enc = (uint8_t *)malloc(len);
         if (enc == NULL) {
@@ -448,9 +457,13 @@ static void tbox_rev_open_mmi_stream(uint16_t port) {
     struct sockaddr_storage addr;
     socklen_t addr_len;
     int fd;
-    uint8_t key[16];
-    uint8_t iv[16];
-    void *pairing_session;
+    uint8_t session_key[16];
+    int has_session_key;
+    uint8_t key_digest[64];
+    uint8_t iv_digest[64];
+    char key_salt[64];
+    char iv_salt[64];
+    tbox_sha512_ctx_t sha;
 
     tbox_cf_resolve(&g_cf);
     pthread_mutex_lock(&g_rev.lock);
@@ -465,18 +478,39 @@ static void tbox_rev_open_mmi_stream(uint16_t port) {
         return;
     }
 
-    pairing_session = g_rev.pairing_session;
+    memcpy(session_key, g_rev.session_key, sizeof(session_key));
+    has_session_key = g_rev.has_session_key;
     pthread_mutex_unlock(&g_rev.lock);
 
-    /* Never call external library code with our state mutex held. */
-    if (pairing_session && g_cf.simGetStreamSecurityKeys && g_cf.AES_CTR_Init) {
-        if (g_cf.simGetStreamSecurityKeys(pairing_session, "Media-Write-Key", "Media-Write-IV",
-                                          key, sizeof(key), iv, sizeof(iv)) == 0) {
+    /* Derive stream 111 AES-128-CTR key/IV outside our state lock, matching libSdBridge 0x17842..0x1795c. */
+    if (has_session_key && g_cf.SHA512_Init_compat && g_cf.SHA512_Update_compat &&
+        g_cf.SHA512_Final_compat && g_cf.AES_CTR_Init) {
+        int klen = snprintf(key_salt, sizeof(key_salt), "AirPlayStreamKey%llu",
+                            (unsigned long long)TBOX_VC_STREAM_CONN_ID);
+        int ivlen = snprintf(iv_salt, sizeof(iv_salt), "AirPlayStreamIV%llu",
+                             (unsigned long long)TBOX_VC_STREAM_CONN_ID);
+        if (klen > 0 && (size_t)klen < sizeof(key_salt) &&
+            ivlen > 0 && (size_t)ivlen < sizeof(iv_salt)) {
+            g_cf.SHA512_Init_compat(&sha);
+            g_cf.SHA512_Update_compat(&sha, key_salt, (size_t)klen);
+            g_cf.SHA512_Update_compat(&sha, session_key, sizeof(session_key));
+            g_cf.SHA512_Final_compat(key_digest, &sha);
+
+            g_cf.SHA512_Init_compat(&sha);
+            g_cf.SHA512_Update_compat(&sha, iv_salt, (size_t)ivlen);
+            g_cf.SHA512_Update_compat(&sha, session_key, sizeof(session_key));
+            g_cf.SHA512_Final_compat(iv_digest, &sha);
+
             pthread_mutex_lock(&g_rev.lock);
-            g_cf.AES_CTR_Init(&g_rev.aes_ctx, key, iv);
+            g_cf.AES_CTR_Init(&g_rev.aes_ctx, key_digest, iv_digest);
             g_rev.aes_ready = 1;
             pthread_mutex_unlock(&g_rev.lock);
+            TBOX_REV_LOG("derived stream 111 AES-128-CTR key/iv scid=%llu",
+                         (unsigned long long)TBOX_VC_STREAM_CONN_ID);
         }
+        memset(key_digest, 0, sizeof(key_digest));
+        memset(iv_digest, 0, sizeof(iv_digest));
+        memset(session_key, 0, sizeof(session_key));
     }
 
     fd = socket(addr.ss_family, SOCK_STREAM, 0);
@@ -525,19 +559,48 @@ int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
     return rc;
 }
 
-int simGetStreamSecurityKeys(void *session, const char *key_salt, const char *iv_salt,
-                             uint8_t *out_key, size_t key_len, uint8_t *out_iv, size_t iv_len) {
-    typedef int (*fn_t)(void *, const char *, const char *, uint8_t *, size_t, uint8_t *, size_t);
+int SHA512_Update_compat(tbox_sha512_ctx_t *ctx, const void *data, size_t len) {
+    typedef int (*fn_t)(tbox_sha512_ctx_t *, const void *, size_t);
     static fn_t real_fn = NULL;
+    static __thread const void *t_expect_key_ctx = NULL;
+
     if (!real_fn) {
-        real_fn = (fn_t)dlsym(RTLD_NEXT, "simGetStreamSecurityKeys");
+        real_fn = (fn_t)dlsym(RTLD_NEXT, "SHA512_Update_compat");
     }
-    if (session != NULL) {
-        pthread_mutex_lock(&g_rev.lock);
-        g_rev.pairing_session = session;
+    if (ctx != NULL && data != NULL && len >= 16 && memcmp(data, "AirPlayStreamKey", 16) == 0) {
+        t_expect_key_ctx = ctx;
+    } else if (ctx != NULL && ctx == t_expect_key_ctx) {
+        t_expect_key_ctx = NULL;
+        if (data != NULL && len == 16) {
+            pthread_mutex_lock(&g_rev.lock);
+            memcpy(g_rev.session_key, data, 16);
+            g_rev.has_session_key = 1;
+            pthread_mutex_unlock(&g_rev.lock);
+            TBOX_REV_LOG("captured 16-byte AirPlay session key");
+        }
+    }
+    return real_fn ? real_fn(ctx, data, len) : -1;
+}
+
+static pid_t g_ipc_started_pid = 0;
+
+static void tbox_rev_ensure_ipc_server(void) {
+    pid_t self = getpid();
+    if (g_ipc_started_pid == self) {
+        return;
+    }
+    pthread_mutex_lock(&g_rev.lock);
+    if (g_ipc_started_pid != self) {
+        g_rev.listen_fd = -1;
+        g_rev.running = 0;
+        g_ipc_started_pid = self;
         pthread_mutex_unlock(&g_rev.lock);
+        int rc = tbox_rev_start_server((uint16_t)TBOX_IPC_DEFAULT_PORT, NULL);
+        TBOX_REV_LOG("worker pid=%d started ipc server port=%u rc=%d",
+                     (int)self, (unsigned)TBOX_IPC_DEFAULT_PORT, rc);
+        return;
     }
-    return real_fn ? real_fn(session, key_salt, iv_salt, out_key, key_len, out_iv, iv_len) : -1;
+    pthread_mutex_unlock(&g_rev.lock);
 }
 
 CFTypeRef CFBinaryPlistV0CreateWithData(const uint8_t *bytes, size_t len, int *outErr) {
@@ -553,6 +616,7 @@ CFTypeRef CFBinaryPlistV0CreateWithData(const uint8_t *bytes, size_t len, int *o
         return plist;
     }
 
+    tbox_rev_ensure_ipc_server();
     t_in_cf_hook = 1;
     tbox_cf_resolve(&g_cf);
     if (g_cf.CFGetTypeID && g_cf.CFDictionaryGetTypeID && g_cf.CFArrayGetTypeID &&
@@ -580,11 +644,11 @@ CFTypeRef CFBinaryPlistV0CreateWithData(const uint8_t *bytes, size_t len, int *o
                         (void)g_cf.CFDictionaryGetCString(d1, k_uuid, info.uuid, sizeof(info.uuid), NULL);
                     }
                     if (info.uuid[0] != '\0') {
-                        info.width_px = k_w ? (uint32_t)g_cf.CFDictionaryGetInt64(d1, k_w, NULL) : 1280u;
-                        info.height_px = k_h ? (uint32_t)g_cf.CFDictionaryGetInt64(d1, k_h, NULL) : 480u;
-                        info.width_mm = k_wm ? (uint32_t)g_cf.CFDictionaryGetInt64(d1, k_wm, NULL) : 276u;
-                        info.height_mm = k_hm ? (uint32_t)g_cf.CFDictionaryGetInt64(d1, k_hm, NULL) : 104u;
-                        info.max_fps = k_fps ? (uint32_t)g_cf.CFDictionaryGetInt64(d1, k_fps, NULL) : 60u;
+                        info.width_px = k_w ? (uint32_t)g_cf.CFDictionaryGetInt64(d1, k_w, NULL) : 1440u;
+                        info.height_px = k_h ? (uint32_t)g_cf.CFDictionaryGetInt64(d1, k_h, NULL) : 542u;
+                        info.width_mm = k_wm ? (uint32_t)g_cf.CFDictionaryGetInt64(d1, k_wm, NULL) : 292u;
+                        info.height_mm = k_hm ? (uint32_t)g_cf.CFDictionaryGetInt64(d1, k_hm, NULL) : 110u;
+                        info.max_fps = k_fps ? (uint32_t)g_cf.CFDictionaryGetInt64(d1, k_fps, NULL) : 30u;
                         pthread_mutex_lock(&g_rev.lock);
                         g_rev.display = info;
                         pthread_mutex_unlock(&g_rev.lock);
@@ -653,14 +717,19 @@ uint8_t *CFBinaryPlistV0Create(CFTypeRef obj, size_t *outLen, int *outErr) {
                         pthread_mutex_lock(&g_rev.lock);
                         memcpy(alt_uuid, g_rev.display.uuid, sizeof(alt_uuid));
                         pthread_mutex_unlock(&g_rev.lock);
-                        if (alt_uuid[0] != '\0') {
-                            CFMutableDictionaryRef s111 = g_cf.CFDictionaryCreateMutable(NULL, 0, NULL, NULL);
+                        if (alt_uuid[0] != '\0' &&
+                            g_cf.kCFLDictionaryKeyCallBacksCFLTypes &&
+                            g_cf.kCFLDictionaryValueCallBacksCFLTypes) {
+                            CFMutableDictionaryRef s111 = g_cf.CFDictionaryCreateMutable(
+                                NULL, 0,
+                                g_cf.kCFLDictionaryKeyCallBacksCFLTypes,
+                                g_cf.kCFLDictionaryValueCallBacksCFLTypes);
                             CFStringRef k_duuid = g_cf.CFStringCreateWithCString(NULL, "displayUUID", kCFStringEncodingUTF8);
                             CFStringRef k_scid = g_cf.CFStringCreateWithCString(NULL, "streamConnectionID", kCFStringEncodingUTF8);
                             if (s111 && k_duuid && k_scid) {
                                 g_cf.CFDictionarySetInt64(s111, k_type, 111);
                                 g_cf.CFDictionarySetCString(s111, k_duuid, alt_uuid, strlen(alt_uuid));
-                                g_cf.CFDictionarySetInt64(s111, k_scid, 0x11100001);
+                                g_cf.CFDictionarySetInt64(s111, k_scid, (int64_t)TBOX_VC_STREAM_CONN_ID);
                                 g_cf.CFArrayAppendValue(streams, s111);
                                 TBOX_REV_LOG("injected stream 111 into SETUP uuid=%s", alt_uuid);
                             }
@@ -688,8 +757,7 @@ static void tbox_rev_ctor(void) {
         return;
     }
     tbox_rev_init_state(NULL, tbox_rev_mmi_send_encrypted, NULL);
-    int rc = tbox_rev_start_server((uint16_t)TBOX_IPC_DEFAULT_PORT, NULL);
-    TBOX_REV_LOG("ctor loaded, ipc server port=%u rc=%d", (unsigned)TBOX_IPC_DEFAULT_PORT, rc);
+    TBOX_REV_LOG("ctor loaded pid=%d (ipc server deferred to forked worker)", (int)getpid());
 }
 
 __attribute__((destructor))

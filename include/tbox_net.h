@@ -9,8 +9,8 @@
 static inline int tbox_stream_peer(struct sockaddr_storage *out, socklen_t *out_len,
                                    const struct sockaddr *peer, socklen_t peer_len,
                                    uint16_t port) {
-    if (!out || !out_len || !peer || !port || peer_len < sizeof(peer->sa_family)) return -1;
-    if (peer->sa_family == AF_INET && peer_len >= sizeof(struct sockaddr_in)) {
+    if (!out || !out_len || !peer || !port || peer_len < (socklen_t)sizeof(peer->sa_family)) return -1;
+    if (peer->sa_family == AF_INET && peer_len >= (socklen_t)sizeof(struct sockaddr_in)) {
         struct sockaddr_in a;
         memcpy(&a, peer, sizeof(a));
         if ((ntohl(a.sin_addr.s_addr) >> 24) == 127u) return -1;
@@ -20,7 +20,7 @@ static inline int tbox_stream_peer(struct sockaddr_storage *out, socklen_t *out_
         *out_len = sizeof(a);
         return 0;
     }
-    if (peer->sa_family == AF_INET6 && peer_len >= sizeof(struct sockaddr_in6)) {
+    if (peer->sa_family == AF_INET6 && peer_len >= (socklen_t)sizeof(struct sockaddr_in6)) {
         struct sockaddr_in6 a;
         memcpy(&a, peer, sizeof(a));
         if (IN6_IS_ADDR_LOOPBACK(&a.sin6_addr)) return -1;
