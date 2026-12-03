@@ -1,7 +1,7 @@
 name: Build AutoKit probe
 on:
   push:
-    branches: [fix/autokit-zygisk-probe]
+    branches: [fix/autokit-zygisk-observer]
   workflow_dispatch:
 permissions:
   contents: read
@@ -10,6 +10,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Test pass-through observer
+        run: |
+          mkdir -p build
+          c++ -std=c++17 -Wall -Wextra -Werror tests/test_observe.cpp -o build/test_observe
+          ./build/test_observe
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

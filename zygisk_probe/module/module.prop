@@ -1,6 +1,6 @@
 id=tbox_autokit_probe
 name=Tbox AutoKit Loading Probe
-version=v0.1
-versionCode=1
+version=v0.2-observer
+versionCode=2
 author=wmacintosh
-description=Logs injection into com.suding.speedplay only. No CarPlay hooks, USB changes, or ADB changes.
+description=AutoKit-only pass-through screen-call observer. No VC stream injection, crypto, USB, or ADB changes.
