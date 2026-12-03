@@ -11,7 +11,7 @@
 #ifndef TBOX_OBSERVE_HOST_TEST
 #include <dlfcn.h>
 #endif
-#include "tbox_ipc.h"
+#include "../../include/tbox_ipc.h"
 
 namespace observe {
 

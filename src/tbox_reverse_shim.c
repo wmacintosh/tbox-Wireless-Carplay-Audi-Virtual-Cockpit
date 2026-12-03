@@ -415,6 +415,59 @@ static int tbox_rev_vc_enabled(void) {
     return value != NULL && strcmp(value, "1") == 0;
 }
 
+static void tbox_rev_ensure_aes_ready(void) {
+    uint8_t session_key[16];
+    uint8_t key_digest[64];
+    uint8_t iv_digest[64];
+    char key_salt[64];
+    char iv_salt[64];
+    tbox_sha512_ctx_t sha;
+    int need_derive = 0;
+
+    tbox_cf_resolve(&g_cf);
+    pthread_mutex_lock(&g_rev.lock);
+    if (!g_rev.aes_ready && g_rev.has_session_key) {
+        memcpy(session_key, g_rev.session_key, sizeof(session_key));
+        need_derive = 1;
+    }
+    pthread_mutex_unlock(&g_rev.lock);
+
+    if (!need_derive || !g_cf.SHA512_Init_compat || !g_cf.SHA512_Update_compat ||
+        !g_cf.SHA512_Final_compat || !g_cf.AES_CTR_Init) {
+        memset(session_key, 0, sizeof(session_key));
+        return;
+    }
+
+    int klen = snprintf(key_salt, sizeof(key_salt), "AirPlayStreamKey%llu",
+                        (unsigned long long)TBOX_VC_STREAM_CONN_ID);
+    int ivlen = snprintf(iv_salt, sizeof(iv_salt), "AirPlayStreamIV%llu",
+                         (unsigned long long)TBOX_VC_STREAM_CONN_ID);
+    if (klen > 0 && (size_t)klen < sizeof(key_salt) &&
+        ivlen > 0 && (size_t)ivlen < sizeof(iv_salt)) {
+        g_cf.SHA512_Init_compat(&sha);
+        g_cf.SHA512_Update_compat(&sha, key_salt, (size_t)klen);
+        g_cf.SHA512_Update_compat(&sha, session_key, sizeof(session_key));
+        g_cf.SHA512_Final_compat(key_digest, &sha);
+
+        g_cf.SHA512_Init_compat(&sha);
+        g_cf.SHA512_Update_compat(&sha, iv_salt, (size_t)ivlen);
+        g_cf.SHA512_Update_compat(&sha, session_key, sizeof(session_key));
+        g_cf.SHA512_Final_compat(iv_digest, &sha);
+
+        pthread_mutex_lock(&g_rev.lock);
+        if (!g_rev.aes_ready) {
+            g_cf.AES_CTR_Init(&g_rev.aes_ctx, key_digest, iv_digest);
+            g_rev.aes_ready = 1;
+            TBOX_REV_LOG("derived stream 111 AES-128-CTR key/iv scid=%llu",
+                         (unsigned long long)TBOX_VC_STREAM_CONN_ID);
+        }
+        pthread_mutex_unlock(&g_rev.lock);
+    }
+    memset(key_digest, 0, sizeof(key_digest));
+    memset(iv_digest, 0, sizeof(iv_digest));
+    memset(session_key, 0, sizeof(session_key));
+}
+
 static int tbox_rev_mmi_send_encrypted(const uint8_t *data, size_t len, uint64_t pts_ns, void *ctx) {
     uint8_t hdr128[128];
     uint8_t *enc = NULL;
@@ -423,7 +476,7 @@ static int tbox_rev_mmi_send_encrypted(const uint8_t *data, size_t len, uint64_t
     int rc;
 
     (void)ctx;
-    tbox_cf_resolve(&g_cf);
+    tbox_rev_ensure_aes_ready();
     pthread_mutex_lock(&g_rev.lock);
     fd = g_rev.mmi_sock;
     if (fd < 0) {
@@ -457,13 +510,6 @@ static void tbox_rev_open_mmi_stream(uint16_t port) {
     struct sockaddr_storage addr;
     socklen_t addr_len;
     int fd;
-    uint8_t session_key[16];
-    int has_session_key;
-    uint8_t key_digest[64];
-    uint8_t iv_digest[64];
-    char key_salt[64];
-    char iv_salt[64];
-    tbox_sha512_ctx_t sha;
 
     tbox_cf_resolve(&g_cf);
     pthread_mutex_lock(&g_rev.lock);
@@ -477,41 +523,10 @@ static void tbox_rev_open_mmi_stream(uint16_t port) {
         pthread_mutex_unlock(&g_rev.lock);
         return;
     }
-
-    memcpy(session_key, g_rev.session_key, sizeof(session_key));
-    has_session_key = g_rev.has_session_key;
+    g_rev.aes_ready = 0;
     pthread_mutex_unlock(&g_rev.lock);
 
-    /* Derive stream 111 AES-128-CTR key/IV outside our state lock, matching libSdBridge 0x17842..0x1795c. */
-    if (has_session_key && g_cf.SHA512_Init_compat && g_cf.SHA512_Update_compat &&
-        g_cf.SHA512_Final_compat && g_cf.AES_CTR_Init) {
-        int klen = snprintf(key_salt, sizeof(key_salt), "AirPlayStreamKey%llu",
-                            (unsigned long long)TBOX_VC_STREAM_CONN_ID);
-        int ivlen = snprintf(iv_salt, sizeof(iv_salt), "AirPlayStreamIV%llu",
-                             (unsigned long long)TBOX_VC_STREAM_CONN_ID);
-        if (klen > 0 && (size_t)klen < sizeof(key_salt) &&
-            ivlen > 0 && (size_t)ivlen < sizeof(iv_salt)) {
-            g_cf.SHA512_Init_compat(&sha);
-            g_cf.SHA512_Update_compat(&sha, key_salt, (size_t)klen);
-            g_cf.SHA512_Update_compat(&sha, session_key, sizeof(session_key));
-            g_cf.SHA512_Final_compat(key_digest, &sha);
-
-            g_cf.SHA512_Init_compat(&sha);
-            g_cf.SHA512_Update_compat(&sha, iv_salt, (size_t)ivlen);
-            g_cf.SHA512_Update_compat(&sha, session_key, sizeof(session_key));
-            g_cf.SHA512_Final_compat(iv_digest, &sha);
-
-            pthread_mutex_lock(&g_rev.lock);
-            g_cf.AES_CTR_Init(&g_rev.aes_ctx, key_digest, iv_digest);
-            g_rev.aes_ready = 1;
-            pthread_mutex_unlock(&g_rev.lock);
-            TBOX_REV_LOG("derived stream 111 AES-128-CTR key/iv scid=%llu",
-                         (unsigned long long)TBOX_VC_STREAM_CONN_ID);
-        }
-        memset(key_digest, 0, sizeof(key_digest));
-        memset(iv_digest, 0, sizeof(iv_digest));
-        memset(session_key, 0, sizeof(session_key));
-    }
+    tbox_rev_ensure_aes_ready();
 
     fd = socket(addr.ss_family, SOCK_STREAM, 0);
     if (fd < 0) {
@@ -524,6 +539,7 @@ static void tbox_rev_open_mmi_stream(uint16_t port) {
         close(fd);
         return;
     }
+    TBOX_REV_LOG("stream 111 connected family=%d port=%u fd=%d", addr.ss_family, port, fd);
 
     pthread_mutex_lock(&g_rev.lock);
     if (g_rev.mmi_sock >= 0) {

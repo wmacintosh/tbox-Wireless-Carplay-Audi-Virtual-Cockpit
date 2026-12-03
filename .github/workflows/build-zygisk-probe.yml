@@ -13,8 +13,9 @@ jobs:
       - name: Test pass-through observer
         run: |
           mkdir -p build
-          c++ -std=c++17 -Wall -Wextra -Werror tests/test_observe.cpp -o build/test_observe
+          c++ -std=c++17 -Wall -Wextra -Werror -Iinclude -pthread tests/test_observe.cpp -o build/test_observe
           ./build/test_observe
+          make test test-net
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
