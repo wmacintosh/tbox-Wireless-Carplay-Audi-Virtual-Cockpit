@@ -7,5 +7,6 @@ cd "$ROOT_DIR/zygisk_probe"
 mkdir -p module/zygisk "$ROOT_DIR/build"
 cp libs/armeabi-v7a/libtbox_probe.so module/zygisk/armeabi-v7a.so
 cp libs/arm64-v8a/libtbox_probe.so module/zygisk/arm64-v8a.so
+cp -R "$ROOT_DIR/magisk_module/META-INF" module/
 rm -f "$ROOT_DIR/build/tbox_autokit_probe.zip"
-(cd module && zip -r "$ROOT_DIR/build/tbox_autokit_probe.zip" module.prop customize.sh zygisk)
+(cd module && zip -r "$ROOT_DIR/build/tbox_autokit_probe.zip" module.prop customize.sh zygisk META-INF)
