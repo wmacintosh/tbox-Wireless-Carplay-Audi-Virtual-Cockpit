@@ -21,10 +21,10 @@ static int video(void **array, const void *uuid, uint32_t type, uint32_t fps, ui
     DIAG_LOG("video advertisement type=%u fps=%u flags=%u uuid=%p rc=%d", type, fps, flags, uuid, rc);
     return rc;
 }
-static int start(void *stream) {
-    using Fn = int (*)(void *);
-    int rc = reinterpret_cast<Fn>(original(START))(stream);
-    DIAG_LOG("stream start=%p rc=%d", stream, rc);
+static int start(void *stream, uint32_t arg1, const void *name) {
+    using Fn = int (*)(void *, uint32_t, const void *);
+    int rc = reinterpret_cast<Fn>(original(START))(stream, arg1, name);
+    DIAG_LOG("stream start=%p arg1=%u name=%p rc=%d", stream, arg1, name, rc);
     return rc;
 }
 static int data(void *stream, const uint8_t *bytes, size_t len, uint64_t timestamp,
@@ -35,11 +35,10 @@ static int data(void *stream, const uint8_t *bytes, size_t len, uint64_t timesta
     // Forward all arguments; the real function owns callback invocation.
     return reinterpret_cast<Fn>(original(DATA))(stream, bytes, len, timestamp, flags, completion, context);
 }
-static int stop(void *stream) {
-    using Fn = int (*)(void *);
-    int rc = reinterpret_cast<Fn>(original(STOP))(stream);
-    DIAG_LOG("stream stop=%p rc=%d", stream, rc);
-    return rc;
+static void stop(void *stream) {
+    using Fn = void (*)(void *);
+    reinterpret_cast<Fn>(original(STOP))(stream);
+    DIAG_LOG("stream stop=%p", stream);
 }
 static const char *names[COUNT] = {"AirPlayInfoArrayAddScreen", "AirPlayInfoArrayAddVideoStream", "ScreenStreamStart", "ScreenStreamProcessData", "ScreenStreamStop"};
 static uintptr_t replacements[COUNT] = {reinterpret_cast<uintptr_t>(screen), reinterpret_cast<uintptr_t>(video), reinterpret_cast<uintptr_t>(start), reinterpret_cast<uintptr_t>(data), reinterpret_cast<uintptr_t>(stop)};

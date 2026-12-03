@@ -19,7 +19,7 @@ No video payload, key material, or location data is logged.
 Build and host tests cannot prove safety on the device. Disable this module
 and restart if normal CarPlay becomes unstable. Do not enable the old VC module.
 
-Install build/tbox_autokit_probe.zip from Magisk Modules, keeping the old
+Install build/tbox_autokit_observer_v02.zip from Magisk Modules, keeping the old
 tbox_audi_vc_carplay module disabled. Restart Android, then open AutoKit.
 Read the result with adb logcat -d -s TBOX_PROBE:I TBOX_DIAG:I '*:S'.
 

@@ -12,6 +12,11 @@ sd_carplay only, and cannot by itself inject hooks into the APK process.
 
 ## Verified calling convention defects
 
+- libAirPlay 0x11956..0x1195e passes three arguments to ScreenStreamStart;
+  libScreenStream 0x1506..0x1528 consumes arg1 as a word and arg2 as a CFString.
+  ScreenStreamStop is a void cleanup function. These signatures are corrected
+  in the forward shim and the pass-through observer.
+
 - libAirPlay AirPlayInfoArrayAddVideoStream at 0x1f768 passes its second argument
   to CFDictionarySetValue (0x1f7b2..0x1f7bc): UUID is a CFStringRef, not a C string.
 - libAirPlay at 0x11454..0x1146a calls ScreenStreamProcessData with a 64-bit

@@ -279,8 +279,8 @@ int AirPlayInfoArrayAddVideoStream(CFMutableArrayRef *ioArray, CFStringRef uuid,
     return rc;
 }
 
-int ScreenStreamStart(void *stream) {
-    typedef int (*fn_t)(void *);
+int ScreenStreamStart(void *stream, uint32_t arg1, CFStringRef name) {
+    typedef int (*fn_t)(void *, uint32_t, CFStringRef);
     static fn_t real_fn = NULL;
     if (!real_fn) {
         real_fn = (fn_t)dlsym(RTLD_NEXT, "ScreenStreamStart");
@@ -289,7 +289,7 @@ int ScreenStreamStart(void *stream) {
     if (tbox_fwd_is_alt_stream(stream)) {
         return 0;
     }
-    return real_fn ? real_fn(stream) : -1;
+    return real_fn ? real_fn(stream, arg1, name) : -1;
 }
 
 int ScreenStreamSetSampleEntryAtom(void *stream, const uint8_t *atom, size_t len) {
@@ -320,18 +320,18 @@ int ScreenStreamProcessData(void *stream, const uint8_t *data, size_t len, uint6
     return real_fn ? real_fn(stream, data, len, pts_ns, flags, completion, ctx) : -1;
 }
 
-int ScreenStreamStop(void *stream) {
-    typedef int (*fn_t)(void *);
+void ScreenStreamStop(void *stream) {
+    typedef void (*fn_t)(void *);
     static fn_t real_fn = NULL;
     if (!real_fn) {
         real_fn = (fn_t)dlsym(RTLD_NEXT, "ScreenStreamStop");
     }
     if (tbox_fwd_is_alt_stream(stream)) {
         tbox_fwd_on_stop(stream);
-        return 0;
+        return;
     }
     tbox_fwd_on_stop(stream);
-    return real_fn ? real_fn(stream) : -1;
+    if (real_fn) real_fn(stream);
 }
 
 #endif /* !TBOX_HOST_TEST */
