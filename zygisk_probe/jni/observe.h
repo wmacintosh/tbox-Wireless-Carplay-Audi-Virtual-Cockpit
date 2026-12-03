@@ -39,6 +39,9 @@ static AvccSlot g_avcc_slots[2] = {};
 static tbox_display_info_t g_display = {};
 static int g_has_display = 0;
 static __thread int t_in_adv = 0;
+static uintptr_t g_cf_str_create = 0;
+static uintptr_t g_cf_release = 0;
+static uintptr_t g_alt_dict_create = 0;
 #endif
 
 #ifdef TBOX_OBSERVE_HOST_TEST
@@ -172,9 +175,15 @@ static int screen(void **array, const void *dict) {
             using CreateStrFn = const void *(*)(const void *, const char *, uint32_t);
             using ReleaseFn = void (*)(const void *);
             using AltDictFn = int (*)(void **, const void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, const void *);
-            auto cf_str = reinterpret_cast<CreateStrFn>(dlsym(RTLD_DEFAULT, "CFStringCreateWithCString"));
-            auto cf_rel = reinterpret_cast<ReleaseFn>(dlsym(RTLD_DEFAULT, "CFRelease"));
-            auto alt_create = reinterpret_cast<AltDictFn>(dlsym(RTLD_DEFAULT, "AirPlayAltScreenDictCreate"));
+            uintptr_t p_str = __atomic_load_n(&g_cf_str_create, __ATOMIC_ACQUIRE);
+            uintptr_t p_rel = __atomic_load_n(&g_cf_release, __ATOMIC_ACQUIRE);
+            uintptr_t p_alt = __atomic_load_n(&g_alt_dict_create, __ATOMIC_ACQUIRE);
+            auto cf_str = p_str ? reinterpret_cast<CreateStrFn>(p_str)
+                                : reinterpret_cast<CreateStrFn>(dlsym(RTLD_DEFAULT, "CFStringCreateWithCString"));
+            auto cf_rel = p_rel ? reinterpret_cast<ReleaseFn>(p_rel)
+                                : reinterpret_cast<ReleaseFn>(dlsym(RTLD_DEFAULT, "CFRelease"));
+            auto alt_create = p_alt ? reinterpret_cast<AltDictFn>(p_alt)
+                                    : reinterpret_cast<AltDictFn>(dlsym(RTLD_DEFAULT, "AirPlayAltScreenDictCreate"));
             if (cf_str && cf_rel && alt_create) {
                 const void *cf_uuid = cf_str(nullptr, info.uuid, 0x08000100u);
                 const void *cf_url = cf_str(nullptr, AUDI_VC_INITIAL_URL, 0x08000100u);
@@ -196,6 +205,10 @@ static int screen(void **array, const void *dict) {
                 if (alt_dict) cf_rel(alt_dict);
                 if (cf_url) cf_rel(cf_url);
                 if (cf_uuid) cf_rel(cf_uuid);
+            } else {
+                DIAG_LOG("VC altScreen skipped: cf_str=%p cf_rel=%p alt_create=%p",
+                         reinterpret_cast<void *>(cf_str), reinterpret_cast<void *>(cf_rel),
+                         reinterpret_cast<void *>(alt_create));
             }
         }
         t_in_adv = 0;
@@ -222,8 +235,12 @@ static int video(void **array, const void *uuid, uint32_t origin_x, uint32_t ori
         if (alt_uuid[0] != '\0') {
             using CreateStrFn = const void *(*)(const void *, const char *, uint32_t);
             using ReleaseFn = void (*)(const void *);
-            auto cf_str = reinterpret_cast<CreateStrFn>(dlsym(RTLD_DEFAULT, "CFStringCreateWithCString"));
-            auto cf_rel = reinterpret_cast<ReleaseFn>(dlsym(RTLD_DEFAULT, "CFRelease"));
+            uintptr_t p_str = __atomic_load_n(&g_cf_str_create, __ATOMIC_ACQUIRE);
+            uintptr_t p_rel = __atomic_load_n(&g_cf_release, __ATOMIC_ACQUIRE);
+            auto cf_str = p_str ? reinterpret_cast<CreateStrFn>(p_str)
+                                : reinterpret_cast<CreateStrFn>(dlsym(RTLD_DEFAULT, "CFStringCreateWithCString"));
+            auto cf_rel = p_rel ? reinterpret_cast<ReleaseFn>(p_rel)
+                                : reinterpret_cast<ReleaseFn>(dlsym(RTLD_DEFAULT, "CFRelease"));
             if (cf_str && cf_rel) {
                 const void *cf_uuid = cf_str(nullptr, alt_uuid, 0x08000100u);
                 if (cf_uuid) {

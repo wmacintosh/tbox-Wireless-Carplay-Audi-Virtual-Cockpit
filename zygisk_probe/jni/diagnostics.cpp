@@ -30,13 +30,18 @@ static int inspect(dl_phdr_info *info, size_t, void *) {
     const char *path = info->dlpi_name;
     if (!path || !strstr(path, "/SpeedPlay_chelianyi/")) return 0;
     const char *base_name = strrchr(path, '/');
-    if (!base_name || (strcmp(base_name+1, "libSdCarplay.so") && strcmp(base_name+1, "libAirPlay.so"))) return 0;
+    if (!base_name) return 0;
+    const char *so_name = base_name + 1;
+    bool is_core = (strcmp(so_name, "libCoreUtils.so") == 0);
+    bool is_airplay = (strcmp(so_name, "libAirPlay.so") == 0);
+    bool is_sdcarplay = (strcmp(so_name, "libSdCarplay.so") == 0);
+    if (!is_core && !is_airplay && !is_sdcarplay) return 0;
     uintptr_t base = info->dlpi_addr;
     const ElfW(Dyn) *dynamic = nullptr;
     for (unsigned i=0; i<info->dlpi_phnum; ++i)
         if (info->dlpi_phdr[i].p_type == PT_DYNAMIC) dynamic = reinterpret_cast<const ElfW(Dyn) *>(base + info->dlpi_phdr[i].p_vaddr);
     if (!dynamic) return 0;
-    uintptr_t sym=0, str=0, rel=0;
+    uintptr_t sym=0, str=0, rel=0, hash=0;
     size_t rel_size=0;
     unsigned rel_type=0;
     for (auto d=dynamic; d->d_tag != DT_NULL; ++d) {
@@ -44,15 +49,41 @@ static int inspect(dl_phdr_info *info, size_t, void *) {
         switch (d->d_tag) {
         case DT_SYMTAB: sym=base+d->d_un.d_ptr; break;
         case DT_STRTAB: str=base+d->d_un.d_ptr; break;
+        case DT_HASH: hash=base+d->d_un.d_ptr; break;
         case DT_JMPREL: rel=base+d->d_un.d_ptr; break;
         case DT_PLTRELSZ: rel_size=d->d_un.d_val; break;
         case DT_PLTREL: rel_type=d->d_un.d_val; break;
         default: break;
         }
     }
-    if (!sym || !str || !rel || rel_type != DT_REL) return 0;
+    if (!sym || !str) return 0;
     auto symbols=reinterpret_cast<const ElfW(Sym) *>(sym);
     auto strings=reinterpret_cast<const char *>(str);
+
+    /* Resolve private-namespace exports directly from DT_SYMTAB (bypasses Android 13 clns dlsym isolation). */
+    if (hash && (is_core || is_airplay)) {
+        uint32_t nchain = reinterpret_cast<const uint32_t *>(hash)[1];
+        for (uint32_t i = 0; i < nchain; ++i) {
+            if (symbols[i].st_shndx == SHN_UNDEF || symbols[i].st_value == 0) continue;
+            const char *sname = strings + symbols[i].st_name;
+            uintptr_t addr = base + symbols[i].st_value;
+            if (is_core && !__atomic_load_n(&observe::g_cf_str_create, __ATOMIC_ACQUIRE) &&
+                strcmp(sname, "CFStringCreateWithCString") == 0) {
+                __atomic_store_n(&observe::g_cf_str_create, addr, __ATOMIC_RELEASE);
+                DIAG_LOG("resolved CFStringCreateWithCString=%p in %s", reinterpret_cast<void *>(addr), so_name);
+            } else if (is_core && !__atomic_load_n(&observe::g_cf_release, __ATOMIC_ACQUIRE) &&
+                       strcmp(sname, "CFRelease") == 0) {
+                __atomic_store_n(&observe::g_cf_release, addr, __ATOMIC_RELEASE);
+                DIAG_LOG("resolved CFRelease=%p in %s", reinterpret_cast<void *>(addr), so_name);
+            } else if (is_airplay && !__atomic_load_n(&observe::g_alt_dict_create, __ATOMIC_ACQUIRE) &&
+                       strcmp(sname, "AirPlayAltScreenDictCreate") == 0) {
+                __atomic_store_n(&observe::g_alt_dict_create, addr, __ATOMIC_RELEASE);
+                DIAG_LOG("resolved AirPlayAltScreenDictCreate=%p in %s", reinterpret_cast<void *>(addr), so_name);
+            }
+        }
+    }
+
+    if (is_core || !rel || rel_type != DT_REL) return 0;
     auto entries=reinterpret_cast<const ElfW(Rel) *>(rel);
     for (size_t i=0; i<rel_size/sizeof(*entries); ++i) {
         if (ELF32_R_TYPE(entries[i].r_info) != R_ARM_JUMP_SLOT) continue;
