@@ -1,7 +1,14 @@
 CC ?= clang
 CFLAGS ?= -Wall -Wextra -Werror -O2 -Iinclude -pthread
 
-.PHONY: test inspect clean
+.PHONY: test test-net inspect clean
+
+test-net: build/test_net
+	./build/test_net
+
+build/test_net: tests/test_net.c include/tbox_net.h
+	mkdir -p build
+	$(CC) $(CFLAGS) tests/test_net.c -o $@
 
 test: build/test_ipc_and_shims
 	./build/test_ipc_and_shims
@@ -15,3 +22,4 @@ inspect:
 
 clean:
 	rm -rf build
+

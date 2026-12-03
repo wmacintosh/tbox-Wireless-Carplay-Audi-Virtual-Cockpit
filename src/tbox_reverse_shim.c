@@ -4,6 +4,7 @@
 
 #include "tbox_ipc.h"
 #include "tbox_cf.h"
+#include "tbox_net.h"
 
 #include <arpa/inet.h>
 #include <pthread.h>
@@ -33,7 +34,8 @@ typedef struct {
     int                 mmi_connected;
     int                 mmi_sock;
     uint16_t            mmi_port;
-    struct in_addr      mmi_ip;
+    struct sockaddr_storage mmi_peer;
+    socklen_t           mmi_peer_len;
     int                 has_mmi_ip;
     void               *pairing_session;
     tbox_aes_ctr_ctx_t  aes_ctx;
@@ -443,7 +445,8 @@ static int tbox_rev_mmi_send_encrypted(const uint8_t *data, size_t len, uint64_t
 }
 
 static void tbox_rev_open_mmi_stream(uint16_t port) {
-    struct sockaddr_in addr;
+    struct sockaddr_storage addr;
+    socklen_t addr_len;
     int fd;
     uint8_t key[16];
     uint8_t iv[16];
@@ -455,10 +458,12 @@ static void tbox_rev_open_mmi_stream(uint16_t port) {
         pthread_mutex_unlock(&g_rev.lock);
         return;
     }
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(port);
-    addr.sin_addr = g_rev.mmi_ip;
+    if (tbox_stream_peer(&addr, &addr_len,
+                         (const struct sockaddr *)&g_rev.mmi_peer,
+                         g_rev.mmi_peer_len, port) != 0) {
+        pthread_mutex_unlock(&g_rev.lock);
+        return;
+    }
 
     pairing_session = g_rev.pairing_session;
     pthread_mutex_unlock(&g_rev.lock);
@@ -474,13 +479,14 @@ static void tbox_rev_open_mmi_stream(uint16_t port) {
         }
     }
 
-    fd = socket(AF_INET, SOCK_STREAM, 0);
+    fd = socket(addr.ss_family, SOCK_STREAM, 0);
     if (fd < 0) {
         return;
     }
     tbox_set_nosigpipe(fd);
     tbox_set_nodelay(fd);
-    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+    if (connect(fd, (struct sockaddr *)&addr, addr_len) != 0) {
+        TBOX_REV_LOG("stream 111 connect failed family=%d port=%u", addr.ss_family, port);
         close(fd);
         return;
     }
@@ -505,11 +511,13 @@ int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
         real_fn = (fn_t)dlsym(RTLD_NEXT, "connect");
     }
     rc = real_fn ? real_fn(sockfd, addr, addrlen) : -1;
-    if (rc == 0 && addr != NULL && addr->sa_family == AF_INET) {
-        const struct sockaddr_in *sin = (const struct sockaddr_in *)addr;
-        if (sin->sin_addr.s_addr != htonl(INADDR_LOOPBACK)) {
+    if (rc == 0 && addr != NULL) {
+        struct sockaddr_storage peer;
+        socklen_t peer_len;
+        if (tbox_stream_peer(&peer, &peer_len, addr, addrlen, 1) == 0) {
             pthread_mutex_lock(&g_rev.lock);
-            g_rev.mmi_ip = sin->sin_addr;
+            g_rev.mmi_peer = peer;
+            g_rev.mmi_peer_len = peer_len;
             g_rev.has_mmi_ip = 1;
             pthread_mutex_unlock(&g_rev.lock);
         }

@@ -53,7 +53,7 @@ typedef struct {
                                       uint32_t w_px, uint32_t h_px, uint32_t w_mm,
                                       uint32_t h_mm, uint32_t max_fps, CFArrayRef urls);
     int (*AirPlayInfoArrayAddScreen)(CFMutableArrayRef *ioArray, CFDictionaryRef screenDict);
-    int (*AirPlayInfoArrayAddVideoStream)(CFMutableArrayRef *ioArray, const char *uuid,
+    int (*AirPlayInfoArrayAddVideoStream)(CFMutableArrayRef *ioArray, CFStringRef uuid,
                                           uint32_t type, uint32_t max_fps, uint32_t flags);
     int (*simGetStreamSecurityKeys)(void *session, const char *key_salt, const char *iv_salt,
                                     uint8_t *out_key, size_t key_len, uint8_t *out_iv, size_t iv_len);

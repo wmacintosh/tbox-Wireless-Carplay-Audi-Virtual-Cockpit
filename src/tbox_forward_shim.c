@@ -252,9 +252,9 @@ int AirPlayInfoArrayAddScreen(CFMutableArrayRef *ioArray, CFDictionaryRef screen
     return rc;
 }
 
-int AirPlayInfoArrayAddVideoStream(CFMutableArrayRef *ioArray, const char *uuid,
+int AirPlayInfoArrayAddVideoStream(CFMutableArrayRef *ioArray, CFStringRef uuid,
                                    uint32_t type, uint32_t max_fps, uint32_t flags) {
-    typedef int (*fn_t)(CFMutableArrayRef *, const char *, uint32_t, uint32_t, uint32_t);
+    typedef int (*fn_t)(CFMutableArrayRef *, CFStringRef, uint32_t, uint32_t, uint32_t);
     static fn_t real_fn = NULL;
     int rc;
 
@@ -265,8 +265,15 @@ int AirPlayInfoArrayAddVideoStream(CFMutableArrayRef *ioArray, const char *uuid,
     if (rc == 0 && !t_in_hook && type == 110u) {
         tbox_display_info_t info;
         t_in_hook = 1;
+        tbox_cf_resolve(&g_cf);
         tbox_fwd_get_alt_geometry(&info);
-        (void)real_fn(ioArray, info.uuid, 111u, info.max_fps, 1u);
+        if (g_cf.CFStringCreateWithCString && g_cf.CFRelease) {
+            CFStringRef alt_uuid = g_cf.CFStringCreateWithCString(NULL, info.uuid, kCFStringEncodingUTF8);
+            if (alt_uuid) {
+                (void)real_fn(ioArray, alt_uuid, 111u, info.max_fps, 1u);
+                g_cf.CFRelease(alt_uuid);
+            }
+        }
         t_in_hook = 0;
     }
     return rc;
@@ -298,17 +305,19 @@ int ScreenStreamSetSampleEntryAtom(void *stream, const uint8_t *atom, size_t len
     return real_fn ? real_fn(stream, atom, len) : -1;
 }
 
-int ScreenStreamProcessData(void *stream, const uint8_t *data, size_t len, uint64_t pts_ns, void *ctx) {
-    typedef int (*fn_t)(void *, const uint8_t *, size_t, uint64_t, void *);
+int ScreenStreamProcessData(void *stream, const uint8_t *data, size_t len, uint64_t pts_ns,
+                            uint32_t flags, void (*completion)(void *), void *ctx) {
+    typedef int (*fn_t)(void *, const uint8_t *, size_t, uint64_t, uint32_t, void (*)(void *), void *);
     static fn_t real_fn = NULL;
     if (!real_fn) {
         real_fn = (fn_t)dlsym(RTLD_NEXT, "ScreenStreamProcessData");
     }
     if (tbox_fwd_is_alt_stream(stream)) {
         (void)tbox_fwd_on_frame(stream, data, len, pts_ns);
+        if (completion) completion(ctx);
         return 0;
     }
-    return real_fn ? real_fn(stream, data, len, pts_ns, ctx) : -1;
+    return real_fn ? real_fn(stream, data, len, pts_ns, flags, completion, ctx) : -1;
 }
 
 int ScreenStreamStop(void *stream) {
@@ -326,3 +335,4 @@ int ScreenStreamStop(void *stream) {
 }
 
 #endif /* !TBOX_HOST_TEST */
+
