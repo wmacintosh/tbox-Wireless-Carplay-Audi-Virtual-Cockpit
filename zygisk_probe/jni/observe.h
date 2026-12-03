@@ -34,10 +34,12 @@ struct AvccSlot {
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_ipc_fd = -1;
 static void *g_vc_stream = nullptr;
+static AvccSlot g_avcc_slots[2] = {};
+#ifndef TBOX_OBSERVE_HOST_TEST
 static tbox_display_info_t g_display = {};
 static int g_has_display = 0;
-static AvccSlot g_avcc_slots[2] = {};
 static __thread int t_in_adv = 0;
+#endif
 
 #ifdef TBOX_OBSERVE_HOST_TEST
 using TestIpcSink = void (*)(uint32_t msg_type, uint64_t pts, const uint8_t *data, size_t len);
@@ -298,7 +300,7 @@ static int data(void *stream, const uint8_t *bytes, size_t len, uint64_t timesta
                      stream, n, len, (unsigned long long)timestamp);
         }
         if (bytes && len > 0) {
-            uint32_t ipc_flags = tbox_avcc_has_idr(bytes, len) ? TBOX_FLAG_IDR : 0u;
+            uint32_t ipc_flags = tbox_avcc_has_idr(bytes, len) ? static_cast<uint32_t>(TBOX_FLAG_IDR) : 0u;
             send_ipc_msg(TBOX_MSG_FRAME, ipc_flags, timestamp ? timestamp : 1u, bytes, len);
         }
         if (completion) {
