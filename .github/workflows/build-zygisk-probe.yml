@@ -1,0 +1,24 @@
+name: Build AutoKit probe
+on:
+  push:
+    branches: [fix/autokit-zygisk-probe]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install NDK
+        run: sdkmanager 'ndk;27.2.12479018'
+      - name: Build probe
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          bash scripts/build_zygisk_probe.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tbox-autokit-probe
+          path: build/tbox_autokit_probe.zip
