@@ -1,4 +1,4 @@
-#include <cstring>
+#include <string.h>
 #include <unistd.h>
 #include <android/log.h>
 #include "zygisk.hpp"
@@ -11,7 +11,7 @@ public:
     }
     void preAppSpecialize(zygisk::AppSpecializeArgs *args) override {
         const char *name = env_->GetStringUTFChars(args->nice_name, nullptr);
-        selected_ = name && std::strcmp(name, "com.suding.speedplay") == 0;
+        selected_ = name && strcmp(name, "com.suding.speedplay") == 0;
         if (name) env_->ReleaseStringUTFChars(args->nice_name, name);
         // No hooks: unload this probe after specialization for every process.
         api_->setOption(zygisk::Option::DLCLOSE_MODULE_LIBRARY);
