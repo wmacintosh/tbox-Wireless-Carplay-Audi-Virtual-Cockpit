@@ -25,13 +25,27 @@ sd_carplay only, and cannot by itself inject hooks into the APK process.
   CFData. The existing reverse hook declares a different, two-argument ABI.
 
 The forward UUID and ScreenStreamProcessData declarations are corrected.
-The reverse plist declarations MUST be checked against the system copy of
-libCoreUtils before enabling the reverse hooks; the APK copy is not proof
-of the system library's ABI. Keep recovery mode enabled until this is done.
+System libCoreUtils (469,588 bytes), SHA-256:
+7f31048a8121bbbeb898c19c940c7592bc4738174ee78282891a9d011ee67352
+confirms the same plist signatures at 0x187d4 and 0x1804c. Both reverse
+declarations are now corrected. Keep recovery mode enabled: other blockers remain.
+
+System libSdBridge (1,701,744 bytes), SHA-256:
+bd4c977956b466ce0609a96df4415d363977fced064d743445654b6ad98383d6
+differs from the original documented pin. Do not use the old offsets.
+simGetStreamSecurityKeys is at 0x1b37c; its code formats a 64-bit connection ID
+with DataStream-Salt, derives 32-byte DataStream-Output/Input-Encryption-Key
+material, and is called via direct BL within libSdBridge (0x14f40, 0x17992).
+The current shim's salt-string prototype is incompatible, and LD_PRELOAD
+symbol interposition will not intercept those direct internal calls.
+It is not a verified screen AES-CTR key derivation entry point.
 
 ## Remaining deployment blockers
 
 - Need verified app-process injection (no global preload into zygote).
+- Need verified screen-key derivation and pairing-session capture. The current
+  simGetStreamSecurityKeys hook is incompatible with this system library;
+  do not enable VC until it is replaced with a verified mechanism.
 - Reverse library must support IPv6 link-local peers and interface scope;
   actual MMI connections use IPv6 on usb0, not IPv4.
 - Stream identity currently relies on start order and is not verified.

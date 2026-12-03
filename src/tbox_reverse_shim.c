@@ -540,15 +540,15 @@ int simGetStreamSecurityKeys(void *session, const char *key_salt, const char *iv
     return real_fn ? real_fn(session, key_salt, iv_salt, out_key, key_len, out_iv, iv_len) : -1;
 }
 
-CFTypeRef CFBinaryPlistV0CreateWithData(CFAllocatorRef alloc, const uint8_t *bytes, size_t len, int *outErr) {
-    typedef CFTypeRef (*fn_t)(CFAllocatorRef, const uint8_t *, size_t, int *);
+CFTypeRef CFBinaryPlistV0CreateWithData(const uint8_t *bytes, size_t len, int *outErr) {
+    typedef CFTypeRef (*fn_t)(const uint8_t *, size_t, int *);
     static fn_t real_fn = NULL;
     CFTypeRef plist;
 
     if (!real_fn) {
         real_fn = (fn_t)dlsym(RTLD_NEXT, "CFBinaryPlistV0CreateWithData");
     }
-    plist = real_fn ? real_fn(alloc, bytes, len, outErr) : NULL;
+    plist = real_fn ? real_fn(bytes, len, outErr) : NULL;
     if (plist == NULL || t_in_cf_hook || !tbox_rev_vc_enabled()) {
         return plist;
     }
@@ -626,8 +626,8 @@ CFTypeRef CFBinaryPlistV0CreateWithData(CFAllocatorRef alloc, const uint8_t *byt
     return plist;
 }
 
-CFDataRef CFBinaryPlistV0Create(CFTypeRef obj, int *outErr) {
-    typedef CFDataRef (*fn_t)(CFTypeRef, int *);
+uint8_t *CFBinaryPlistV0Create(CFTypeRef obj, size_t *outLen, int *outErr) {
+    typedef uint8_t *(*fn_t)(CFTypeRef, size_t *, int *);
     static fn_t real_fn = NULL;
 
     if (!real_fn) {
@@ -676,7 +676,7 @@ CFDataRef CFBinaryPlistV0Create(CFTypeRef obj, int *outErr) {
         }
         t_in_cf_hook = 0;
     }
-    return real_fn ? real_fn(obj, outErr) : NULL;
+    return real_fn ? real_fn(obj, outLen, outErr) : NULL;
 }
 
 __attribute__((constructor))
