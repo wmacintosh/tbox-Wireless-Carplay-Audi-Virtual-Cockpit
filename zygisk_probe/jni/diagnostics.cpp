@@ -61,7 +61,7 @@ static int inspect(dl_phdr_info *info, size_t, void *) {
     auto strings=reinterpret_cast<const char *>(str);
 
     /* Resolve private-namespace exports directly from DT_SYMTAB (bypasses Android 13 clns dlsym isolation). */
-    if (hash && (is_core || is_airplay)) {
+    if (hash && (is_core || is_airplay || is_sdcarplay)) {
         uint32_t nchain = reinterpret_cast<const uint32_t *>(hash)[1];
         for (uint32_t i = 0; i < nchain; ++i) {
             if (symbols[i].st_shndx == SHN_UNDEF || symbols[i].st_value == 0) continue;
@@ -75,10 +75,28 @@ static int inspect(dl_phdr_info *info, size_t, void *) {
                        strcmp(sname, "CFRelease") == 0) {
                 __atomic_store_n(&observe::g_cf_release, addr, __ATOMIC_RELEASE);
                 DIAG_LOG("resolved CFRelease=%p in %s", reinterpret_cast<void *>(addr), so_name);
+            } else if (is_core && !__atomic_load_n(&observe::g_cf_dict_get, __ATOMIC_ACQUIRE) &&
+                       strcmp(sname, "CFDictionaryGetValue") == 0) {
+                __atomic_store_n(&observe::g_cf_dict_get, addr, __ATOMIC_RELEASE);
+                DIAG_LOG("resolved CFDictionaryGetValue=%p in %s", reinterpret_cast<void *>(addr), so_name);
             } else if (is_airplay && !__atomic_load_n(&observe::g_alt_dict_create, __ATOMIC_ACQUIRE) &&
                        strcmp(sname, "AirPlayAltScreenDictCreate") == 0) {
                 __atomic_store_n(&observe::g_alt_dict_create, addr, __ATOMIC_RELEASE);
                 DIAG_LOG("resolved AirPlayAltScreenDictCreate=%p in %s", reinterpret_cast<void *>(addr), so_name);
+            } else if (is_sdcarplay && !__atomic_load_n(&observe::g_supports_alt_screen, __ATOMIC_ACQUIRE) &&
+                       strcmp(sname, "gSupportsAltScreen") == 0) {
+                __atomic_store_n(&observe::g_supports_alt_screen, addr, __ATOMIC_RELEASE);
+                /* Enable altScreen in extendedFeatures + altScreenSuggestUIURLs when reverse IPC is active. */
+                pthread_mutex_lock(&observe::g_lock);
+                int has_ipc = (observe::g_has_display || observe::connect_ipc_locked() >= 0);
+                pthread_mutex_unlock(&observe::g_lock);
+                if (has_ipc) {
+                    *reinterpret_cast<uint8_t *>(addr) = 1;
+                    DIAG_LOG("enabled gSupportsAltScreen=1 at %p in %s", reinterpret_cast<void *>(addr), so_name);
+                } else {
+                    DIAG_LOG("resolved gSupportsAltScreen=%p in %s (kept 0; reverse IPC offline)",
+                             reinterpret_cast<void *>(addr), so_name);
+                }
             }
         }
     }
