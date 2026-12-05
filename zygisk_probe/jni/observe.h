@@ -12,6 +12,7 @@
 #include <dlfcn.h>
 #endif
 #include "../../include/tbox_ipc.h"
+#include "audi_vc_metadata.h"
 
 namespace observe {
 
@@ -22,8 +23,6 @@ static unsigned vc_frames = 0;
 
 static constexpr size_t AVCC_ATOM_HEADER_LEN = 0x5e; /* 86-byte avc1 + 8-byte avcC header */
 static constexpr size_t MAX_AVCC_LEN = 1024;
-static constexpr const char *AUDI_VC_INITIAL_URL =
-    "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=rightAligned&showSpeedLimit=no";
 
 struct AvccSlot {
     void *stream;
@@ -43,6 +42,7 @@ static uintptr_t g_cf_str_create = 0;
 static uintptr_t g_cf_release = 0;
 static uintptr_t g_cf_dict_get = 0;
 static uintptr_t g_alt_dict_create = 0;
+static uintptr_t g_cf_plist_parse = 0;
 static uintptr_t g_supports_alt_screen = 0;
 #endif
 
@@ -173,62 +173,45 @@ static int screen(void **array, const void *dict) {
         }
         pthread_mutex_unlock(&g_lock);
 
-        if (have_disp) {
-            uintptr_t p_flag = __atomic_load_n(&g_supports_alt_screen, __ATOMIC_ACQUIRE);
-            if (p_flag) *reinterpret_cast<uint8_t *>(p_flag) = 1;
+        if (have_disp && strcmp(info.uuid, audi_vc::UUID) == 0 &&
+            info.width_px == 1440 && info.height_px == 542 && info.max_fps == 30) {
             using CreateStrFn = const void *(*)(const void *, const char *, uint32_t);
             using ReleaseFn = void (*)(const void *);
             using DictGetFn = const void *(*)(const void *, const void *);
-            using AltDictFn = int (*)(void **, const void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, const void *);
-            uintptr_t p_str = __atomic_load_n(&g_cf_str_create, __ATOMIC_ACQUIRE);
-            uintptr_t p_rel = __atomic_load_n(&g_cf_release, __ATOMIC_ACQUIRE);
-            uintptr_t p_get = __atomic_load_n(&g_cf_dict_get, __ATOMIC_ACQUIRE);
-            uintptr_t p_alt = __atomic_load_n(&g_alt_dict_create, __ATOMIC_ACQUIRE);
-            auto cf_str = p_str ? reinterpret_cast<CreateStrFn>(p_str)
-                                : reinterpret_cast<CreateStrFn>(dlsym(RTLD_DEFAULT, "CFStringCreateWithCString"));
-            auto cf_rel = p_rel ? reinterpret_cast<ReleaseFn>(p_rel)
-                                : reinterpret_cast<ReleaseFn>(dlsym(RTLD_DEFAULT, "CFRelease"));
-            auto cf_get = p_get ? reinterpret_cast<DictGetFn>(p_get)
-                                : reinterpret_cast<DictGetFn>(dlsym(RTLD_DEFAULT, "CFDictionaryGetValue"));
-            auto alt_create = p_alt ? reinterpret_cast<AltDictFn>(p_alt)
-                                    : reinterpret_cast<AltDictFn>(dlsym(RTLD_DEFAULT, "AirPlayAltScreenDictCreate"));
-            if (cf_str && cf_rel && cf_get && alt_create) {
-                /* Only inject into displays[] (dicts with maxFPS and no videoStreams), never into displayPanels[]. */
+            using ParseFn = const void *(*)(const uint8_t *, size_t, int *);
+            auto cf_str = reinterpret_cast<CreateStrFn>(__atomic_load_n(&g_cf_str_create, __ATOMIC_ACQUIRE));
+            auto cf_rel = reinterpret_cast<ReleaseFn>(__atomic_load_n(&g_cf_release, __ATOMIC_ACQUIRE));
+            auto cf_get = reinterpret_cast<DictGetFn>(__atomic_load_n(&g_cf_dict_get, __ATOMIC_ACQUIRE));
+            auto cf_parse = reinterpret_cast<ParseFn>(__atomic_load_n(&g_cf_plist_parse, __ATOMIC_ACQUIRE));
+            if (cf_str && cf_rel && cf_get && cf_parse && dict) {
                 const void *k_fps = cf_str(nullptr, "maxFPS", 0x08000100u);
-                const void *k_vs = cf_str(nullptr, "videoStreams", 0x08000100u);
-                int is_display_dict = (dict && k_fps && cf_get(dict, k_fps) != nullptr &&
-                                       (!k_vs || cf_get(dict, k_vs) == nullptr));
+                const void *k_initial = cf_str(nullptr, "initialVideoStreams", 0x08000100u);
+                const void *k_video = cf_str(nullptr, "videoStreams", 0x08000100u);
+                bool is_panel = (k_initial && cf_get(dict, k_initial)) ||
+                                (k_video && cf_get(dict, k_video));
+                bool is_display = k_fps && cf_get(dict, k_fps) && !is_panel;
                 if (k_fps) cf_rel(k_fps);
-                if (k_vs) cf_rel(k_vs);
-                if (is_display_dict) {
-                    const void *cf_uuid = cf_str(nullptr, info.uuid, 0x08000100u);
-                    const void *cf_url = cf_str(nullptr, AUDI_VC_INITIAL_URL, 0x08000100u);
-                    void *alt_dict = nullptr;
-                    if (cf_uuid && cf_url) {
-                        int crc = alt_create(&alt_dict, cf_uuid,
-                                             info.max_fps ? info.max_fps : 30u,
-                                             info.width_px ? info.width_px : 1440u,
-                                             info.height_px ? info.height_px : 542u,
-                                             info.width_mm ? info.width_mm : 292u,
-                                             info.height_mm ? info.height_mm : 110u,
-                                             cf_url);
-                        if (crc == 0 && alt_dict) {
-                            int arc = fn(array, alt_dict);
-                            DIAG_LOG("advertised VC altScreen uuid=%s %ux%u@%u rc=%d",
-                                     info.uuid, info.width_px, info.height_px, info.max_fps, arc);
-                        }
+                if (k_initial) cf_rel(k_initial);
+                if (k_video) cf_rel(k_video);
+                if (is_panel || is_display) {
+                    int err = 0;
+                    const uint8_t *bytes = is_panel ? audi_vc::panel : audi_vc::display;
+                    size_t len = is_panel ? sizeof(audi_vc::panel) : sizeof(audi_vc::display);
+                    const void *extra = cf_parse(bytes, len, &err);
+                    if (extra && err == 0) {
+                        int arc = fn(array, extra);
+                        DIAG_LOG("VC metadata-v03 appended %s uuid=%s rc=%d",
+                                 is_panel ? "panel" : "display", info.uuid, arc);
+                    } else {
+                        DIAG_LOG("VC metadata-v03 parse failed panel=%d err=%d", is_panel, err);
                     }
-                    if (alt_dict) cf_rel(alt_dict);
-                    if (cf_url) cf_rel(cf_url);
-                    if (cf_uuid) cf_rel(cf_uuid);
-                } else {
-                    DIAG_LOG("skipped non-display dict=%p (displayPanels)", dict);
+                    if (extra) cf_rel(extra);
                 }
             } else {
-                DIAG_LOG("VC altScreen skipped: cf_str=%p cf_rel=%p cf_get=%p alt_create=%p",
-                         reinterpret_cast<void *>(cf_str), reinterpret_cast<void *>(cf_rel),
-                         reinterpret_cast<void *>(cf_get), reinterpret_cast<void *>(alt_create));
+                DIAG_LOG("VC metadata-v03 skipped: CF helpers not ready");
             }
+        } else if (have_disp) {
+            DIAG_LOG("VC metadata-v03 skipped: unexpected display metadata");
         }
         t_in_adv = 0;
     }

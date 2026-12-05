@@ -1,6 +1,6 @@
 id=tbox_autokit_probe
-name=Tbox AutoKit Loading Probe
-version=v0.2-observer
-versionCode=2
+name=Tbox AutoKit VC Metadata Test
+version=v0.3-metadata-test
+versionCode=3
 author=wmacintosh
-description=AutoKit-only pass-through screen-call observer. No VC stream injection, crypto, USB, or ADB changes.
+description=Experimental Audi VC display and panel metadata correction; requires reverse service.

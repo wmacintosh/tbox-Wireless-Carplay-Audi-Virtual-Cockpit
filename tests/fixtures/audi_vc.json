@@ -1,0 +1,87 @@
+{
+  "display": {
+    "initialVideoStreams": [
+      {
+        "originXPixels": 0,
+        "originYPixels": 0,
+        "zIndex": 0,
+        "uuid": "C1057E12-A0D1-4E20-B0C0-1057E12A0D10"
+      }
+    ],
+    "widthPixels": 1440,
+    "limitedUIElements": [],
+    "properties": [
+      "Instrument Cluster"
+    ],
+    "cornerMasks": 0,
+    "name": "Instrument Cluster",
+    "heightPhysical": 110,
+    "limitedUI": 0,
+    "initialViewArea": 0,
+    "heightPixels": 542,
+    "maxFPS": 30,
+    "uid": "C1057E12-A0D1-4E20-B0C0-1057E12A0D10",
+    "uuid": "C1057E12-A0D1-4E20-B0C0-1057E12A0D10",
+    "viewAreas": [
+      {
+        "widthPixels": 1440,
+        "originXPixels": 0,
+        "safeArea": {
+          "widthPixels": 900,
+          "originXPixels": 270,
+          "originYPixels": 90,
+          "heightPixels": 290
+        },
+        "originYPixels": 0,
+        "heightPixels": 542
+      },
+      {
+        "widthPixels": 1440,
+        "originXPixels": 0,
+        "safeArea": {
+          "widthPixels": 360,
+          "originXPixels": 90,
+          "originYPixels": 90,
+          "heightPixels": 300
+        },
+        "originYPixels": 0,
+        "heightPixels": 542
+      },
+      {
+        "widthPixels": 1440,
+        "originXPixels": 0,
+        "safeArea": {
+          "widthPixels": 360,
+          "originXPixels": 540,
+          "originYPixels": 90,
+          "heightPixels": 300
+        },
+        "originYPixels": 0,
+        "heightPixels": 542
+      }
+    ],
+    "adjacentViewAreas": [],
+    "nightMode": 1,
+    "widthPhysical": 292,
+    "initialURL": "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=rightAligned&showSpeedLimit=no",
+    "type": 111
+  },
+  "panel": {
+    "uid": "C1057E12-A0D1-4E20-B0C0-1057E12A0D10",
+    "widthPixels": 1440,
+    "heightPixels": 542,
+    "widthPhysical": 292,
+    "heightPhysical": 110,
+    "initialVideoStreams": [
+      {
+        "originXPixels": 0,
+        "originYPixels": 0,
+        "zIndex": 0,
+        "uuid": "C1057E12-A0D1-4E20-B0C0-1057E12A0D10"
+      }
+    ],
+    "properties": [
+      "Instrument Cluster"
+    ]
+  }
+}

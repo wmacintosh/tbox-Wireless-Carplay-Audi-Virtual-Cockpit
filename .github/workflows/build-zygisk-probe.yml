@@ -1,7 +1,7 @@
 name: Build AutoKit probe
 on:
   push:
-    branches: [fix/autokit-zygisk-observer]
+    branches: [fix/autokit-vc-metadata]
   workflow_dispatch:
 permissions:
   contents: read
@@ -16,6 +16,9 @@ jobs:
           c++ -std=c++17 -Wall -Wextra -Werror -Iinclude -pthread tests/test_observe.cpp -o build/test_observe
           ./build/test_observe
           make test test-net
+          python3 tests/test_vc_metadata.py
+          c++ -std=c++17 -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-variable -Iinclude -pthread tests/test_advertisement.cpp -o build/test_advertisement
+          ./build/test_advertisement
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -31,5 +34,5 @@ jobs:
           bash scripts/build_zygisk_probe.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: tbox-autokit-observer-v02
-          path: build/tbox_autokit_observer_v02.zip
+          name: tbox-autokit-metadata-v03
+          path: build/tbox_autokit_metadata_v03.zip

@@ -79,6 +79,10 @@ static int inspect(dl_phdr_info *info, size_t, void *) {
                        strcmp(sname, "CFDictionaryGetValue") == 0) {
                 __atomic_store_n(&observe::g_cf_dict_get, addr, __ATOMIC_RELEASE);
                 DIAG_LOG("resolved CFDictionaryGetValue=%p in %s", reinterpret_cast<void *>(addr), so_name);
+            } else if (is_core && !__atomic_load_n(&observe::g_cf_plist_parse, __ATOMIC_ACQUIRE) &&
+                       strcmp(sname, "CFBinaryPlistV0CreateWithData") == 0) {
+                __atomic_store_n(&observe::g_cf_plist_parse, addr, __ATOMIC_RELEASE);
+                DIAG_LOG("resolved VC metadata plist parser in %s", so_name);
             } else if (is_airplay && !__atomic_load_n(&observe::g_alt_dict_create, __ATOMIC_ACQUIRE) &&
                        strcmp(sname, "AirPlayAltScreenDictCreate") == 0) {
                 __atomic_store_n(&observe::g_alt_dict_create, addr, __ATOMIC_RELEASE);
@@ -127,7 +131,7 @@ static int inspect(dl_phdr_info *info, size_t, void *) {
     return 0;
 }
 static void *worker(void *) {
-    DIAG_LOG("observer worker started; no stream injection or crypto changes");
+    DIAG_LOG("VC metadata-v03 worker started; stream 111 forwarding enabled");
     for (unsigned i=0; i<360; ++i) { dl_iterate_phdr(inspect, nullptr); usleep(250000); }
     DIAG_LOG("observer discovery finished patched_slots=%u", patched);
     return nullptr;
