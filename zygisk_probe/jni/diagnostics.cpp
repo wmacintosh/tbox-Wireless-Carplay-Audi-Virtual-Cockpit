@@ -67,6 +67,8 @@ static int inspect(dl_phdr_info *info, size_t, void *) {
             if (symbols[i].st_shndx == SHN_UNDEF || symbols[i].st_value == 0) continue;
             const char *sname = strings + symbols[i].st_name;
             uintptr_t addr = base + symbols[i].st_value;
+            if (is_core && !strcmp(sname,"CFGetTypeID")) __atomic_store_n(&observe::type_id,addr,__ATOMIC_RELEASE);
+            if (is_core && !strcmp(sname,"CFDictionaryGetTypeID")) __atomic_store_n(&observe::dictionary_id,addr,__ATOMIC_RELEASE);
             if (is_core && !__atomic_load_n(&observe::g_cf_str_create, __ATOMIC_ACQUIRE) &&
                 strcmp(sname, "CFStringCreateWithCString") == 0) {
                 __atomic_store_n(&observe::g_cf_str_create, addr, __ATOMIC_RELEASE);
@@ -92,7 +94,7 @@ static int inspect(dl_phdr_info *info, size_t, void *) {
                 __atomic_store_n(&observe::g_supports_alt_screen, addr, __ATOMIC_RELEASE);
                 /* Enable altScreen in extendedFeatures + altScreenSuggestUIURLs when reverse IPC is active. */
                 pthread_mutex_lock(&observe::g_lock);
-                int has_ipc = (observe::g_has_display || observe::connect_ipc_locked() >= 0);
+                int has_ipc = observe::vc_mode && (observe::g_has_display || observe::connect_ipc_locked() >= 0);
                 pthread_mutex_unlock(&observe::g_lock);
                 if (has_ipc) {
                     *reinterpret_cast<uint8_t *>(addr) = 1;
@@ -111,6 +113,8 @@ static int inspect(dl_phdr_info *info, size_t, void *) {
         if (ELF32_R_TYPE(entries[i].r_info) != R_ARM_JUMP_SLOT) continue;
         const char *name=strings+symbols[ELF32_R_SYM(entries[i].r_info)].st_name;
         for (unsigned n=0; n<observe::COUNT; ++n) {
+            if (!observe::vc_mode && n != observe::SNAPSHOT) continue;
+            if (n == observe::SNAPSHOT && !is_airplay) continue;
             if (strcmp(name, observe::names[n])) continue;
             auto slot=reinterpret_cast<uintptr_t *>(base+entries[i].r_offset);
             uintptr_t current=__atomic_load_n(slot, __ATOMIC_ACQUIRE);
@@ -131,7 +135,8 @@ static int inspect(dl_phdr_info *info, size_t, void *) {
     return 0;
 }
 static void *worker(void *) {
-    DIAG_LOG("VC metadata-v03 worker started; stream 111 forwarding enabled");
+    observe::vc_mode = access("/data/user_de/0/com.suding.speedplay/files/tbox-v04-vc", F_OK) == 0;
+    DIAG_LOG("VC_CAPTURE active mode=%s", observe::vc_mode?"vc":"stock");
     for (unsigned i=0; i<360; ++i) { dl_iterate_phdr(inspect, nullptr); usleep(250000); }
     DIAG_LOG("observer discovery finished patched_slots=%u", patched);
     return nullptr;

@@ -1,3 +1,4 @@
+#include <stdlib.h>
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
@@ -16,8 +17,9 @@
 
 namespace observe {
 
-enum { SCREEN, VIDEO, SAMPLE_ENTRY, START, DATA, STOP, COUNT };
+enum { SCREEN, VIDEO, SAMPLE_ENTRY, START, DATA, STOP, SNAPSHOT, COUNT };
 static uintptr_t originals[COUNT] = {};
+static bool vc_mode = true; // Set before installing callbacks.
 static unsigned frames = 0;
 static unsigned vc_frames = 0;
 
@@ -161,7 +163,7 @@ static int screen(void **array, const void *dict) {
     int rc = fn(array, dict);
     DIAG_LOG("screen dictionary=%p rc=%d", dict, rc);
 #ifndef TBOX_OBSERVE_HOST_TEST
-    if (rc == 0 && !t_in_adv && array) {
+    if (vc_mode && rc == 0 && !t_in_adv && array) {
         t_in_adv = 1;
         tbox_display_info_t info;
         int have_disp = 0;
@@ -255,7 +257,7 @@ static int sample_entry(void *stream, const uint8_t *atom, size_t len) {
 
 static int start(void *stream, uint32_t arg1, const void *name) {
     using Fn = int (*)(void *, uint32_t, const void *);
-    if (arg1 == 111u) {
+    if (vc_mode && arg1 == 111u) {
         uint8_t cached_avcc[MAX_AVCC_LEN];
         size_t cached_len = 0;
         pthread_mutex_lock(&g_lock);
@@ -327,13 +329,63 @@ static void stop(void *stream) {
     DIAG_LOG("stream stop=%p", stream);
 }
 
+static uintptr_t type_id, dictionary_id;
+
+static uint8_t *snapshot(const void *obj, size_t *length, int *error) {
+    using Serialize = uint8_t *(*)(const void *, size_t *, int *);
+    auto serialize = reinterpret_cast<Serialize>(original(SNAPSHOT));
+    auto result = serialize(obj, length, error);
+#ifndef TBOX_OBSERVE_HOST_TEST
+    using Type = unsigned long (*)(const void *);
+    using DictType = unsigned long (*)();
+    using Key = const void *(*)(const void *, const char *, uint32_t);
+    using Get = const void *(*)(const void *, const void *);
+    using Release = void (*)(const void *);
+    auto type = reinterpret_cast<Type>(__atomic_load_n(&type_id, __ATOMIC_ACQUIRE));
+    auto dtype = reinterpret_cast<DictType>(__atomic_load_n(&dictionary_id, __ATOMIC_ACQUIRE));
+    auto key = reinterpret_cast<Key>(__atomic_load_n(&g_cf_str_create, __ATOMIC_ACQUIRE));
+    auto get = reinterpret_cast<Get>(__atomic_load_n(&g_cf_dict_get, __ATOMIC_ACQUIRE));
+    auto release = reinterpret_cast<Release>(__atomic_load_n(&g_cf_release, __ATOMIC_ACQUIRE));
+    if (!result || !obj || !type || !dtype || !key || !get || !release || type(obj) != dtype()) return result;
+    static unsigned sequence;
+    unsigned id = __atomic_add_fetch(&sequence, 1u, __ATOMIC_RELAXED);
+    const char *fields[] = {"displays", "displayPanels", "extendedFeatures"};
+    for (auto field : fields) {
+        auto k = key(nullptr, field, 0x08000100u);
+        if (!k) continue;
+        auto value = get(obj, k);
+        release(k);
+        if (!value) continue;
+        size_t n = 0;
+        int err = 0;
+        auto bytes = serialize(value, &n, &err);
+        if (bytes && !err && n <= 65536) {
+            for (size_t off = 0; off < n; off += 512) {
+                char hex[1025];
+                size_t count = n-off < 512 ? n-off : 512;
+                const char digits[] = "0123456789abcdef";
+                for (size_t j=0; j<count; ++j) {
+                    hex[2*j]=digits[bytes[off+j]>>4];
+                    hex[2*j+1]=digits[bytes[off+j]&15];
+                }
+                hex[2*count]=0;
+                DIAG_LOG("VC_CAPTURE mode=%s id=%u field=%s offset=%zu total=%zu hex=%s",
+                         vc_mode?"vc":"stock",id,field,off,n,hex);
+            }
+        }
+        free(bytes);
+    }
+#endif
+    return result;
+}
+
 static const char *names[COUNT] = {
     "AirPlayInfoArrayAddScreen",
     "AirPlayInfoArrayAddVideoStream",
     "ScreenStreamSetSampleEntryAtom",
     "ScreenStreamStart",
     "ScreenStreamProcessData",
-    "ScreenStreamStop"
+    "ScreenStreamStop", "CFBinaryPlistV0Create"
 };
 
 static uintptr_t replacements[COUNT] = {
@@ -342,7 +394,7 @@ static uintptr_t replacements[COUNT] = {
     reinterpret_cast<uintptr_t>(sample_entry),
     reinterpret_cast<uintptr_t>(start),
     reinterpret_cast<uintptr_t>(data),
-    reinterpret_cast<uintptr_t>(stop)
+    reinterpret_cast<uintptr_t>(stop), reinterpret_cast<uintptr_t>(snapshot)
 };
 
 } // namespace observe
