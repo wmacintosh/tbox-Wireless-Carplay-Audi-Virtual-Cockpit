@@ -1,5 +1,6 @@
 #include <assert.h>
-#define DIAG_LOG(...) do {} while (0)
+#include <stdio.h>
+#define DIAG_LOG(...) do { if (false) printf(__VA_ARGS__); } while (0)
 #include "../zygisk_probe/jni/observe.h"
 static int display, panel, extra, token, count, parsed, result;
 static bool fail;

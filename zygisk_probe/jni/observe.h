@@ -329,7 +329,9 @@ static void stop(void *stream) {
     DIAG_LOG("stream stop=%p", stream);
 }
 
+#ifndef TBOX_OBSERVE_HOST_TEST
 static uintptr_t type_id, dictionary_id;
+#endif
 
 static uint8_t *snapshot(const void *obj, size_t *length, int *error) {
     using Serialize = uint8_t *(*)(const void *, size_t *, int *);
