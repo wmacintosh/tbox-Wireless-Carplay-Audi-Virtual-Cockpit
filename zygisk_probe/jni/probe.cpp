@@ -21,7 +21,7 @@ public:
     void postAppSpecialize(const zygisk::AppSpecializeArgs *) override {
         if (selected_) {
             __android_log_print(ANDROID_LOG_INFO, "TBOX_PROBE",
-                "AutoKit VC capture-v04 loaded pid=%d uid=%d abi=%s",
+                "AutoKit VC features-v05 loaded pid=%d uid=%d abi=%s",
                 getpid(), getuid(), sizeof(void *) == 4 ? "arm32" : "arm64");
             tbox_start_diagnostics();
         }

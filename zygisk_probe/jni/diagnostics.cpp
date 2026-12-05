@@ -67,6 +67,11 @@ static int inspect(dl_phdr_info *info, size_t, void *) {
             if (symbols[i].st_shndx == SHN_UNDEF || symbols[i].st_value == 0) continue;
             const char *sname = strings + symbols[i].st_name;
             uintptr_t addr = base + symbols[i].st_value;
+            if (is_core && !strcmp(sname,"CFArrayGetTypeID")) __atomic_store_n(&observe::array_type,addr,__ATOMIC_RELEASE);
+            if (is_core && !strcmp(sname,"CFArrayGetCount")) __atomic_store_n(&observe::array_count,addr,__ATOMIC_RELEASE);
+            if (is_core && !strcmp(sname,"CFArrayGetValueAtIndex")) __atomic_store_n(&observe::array_item,addr,__ATOMIC_RELEASE);
+            if (is_core && !strcmp(sname,"CFEqual")) __atomic_store_n(&observe::cf_equal,addr,__ATOMIC_RELEASE);
+            if (is_core && !strcmp(sname,"CFArrayAppendValue")) __atomic_store_n(&observe::append_item,addr,__ATOMIC_RELEASE);
             if (is_core && !strcmp(sname,"CFGetTypeID")) __atomic_store_n(&observe::type_id,addr,__ATOMIC_RELEASE);
             if (is_core && !strcmp(sname,"CFDictionaryGetTypeID")) __atomic_store_n(&observe::dictionary_id,addr,__ATOMIC_RELEASE);
             if (is_core && !__atomic_load_n(&observe::g_cf_str_create, __ATOMIC_ACQUIRE) &&
@@ -135,7 +140,7 @@ static int inspect(dl_phdr_info *info, size_t, void *) {
     return 0;
 }
 static void *worker(void *) {
-    observe::vc_mode = access("/data/user_de/0/com.suding.speedplay/files/tbox-v04-vc", F_OK) == 0;
+    observe::vc_mode = access("/data/user_de/0/com.suding.speedplay/files/tbox-v05-vc", F_OK) == 0;
     DIAG_LOG("VC_CAPTURE active mode=%s", observe::vc_mode?"vc":"stock");
     for (unsigned i=0; i<360; ++i) { dl_iterate_phdr(inspect, nullptr); usleep(250000); }
     DIAG_LOG("observer discovery finished patched_slots=%u", patched);

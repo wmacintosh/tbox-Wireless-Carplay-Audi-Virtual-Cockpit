@@ -331,12 +331,15 @@ static void stop(void *stream) {
 
 #ifndef TBOX_OBSERVE_HOST_TEST
 static uintptr_t type_id, dictionary_id;
+static uintptr_t array_type, array_count, array_item, cf_equal, append_item;
 #endif
 
 static uint8_t *snapshot(const void *obj, size_t *length, int *error) {
     using Serialize = uint8_t *(*)(const void *, size_t *, int *);
     auto serialize = reinterpret_cast<Serialize>(original(SNAPSHOT));
-    auto result = serialize(obj, length, error);
+    size_t original_size = 0;
+    auto result = serialize(obj, &original_size, error);
+    if (length) *length = original_size;
 #ifndef TBOX_OBSERVE_HOST_TEST
     using Type = unsigned long (*)(const void *);
     using DictType = unsigned long (*)();
@@ -349,6 +352,66 @@ static uint8_t *snapshot(const void *obj, size_t *length, int *error) {
     auto get = reinterpret_cast<Get>(__atomic_load_n(&g_cf_dict_get, __ATOMIC_ACQUIRE));
     auto release = reinterpret_cast<Release>(__atomic_load_n(&g_cf_release, __ATOMIC_ACQUIRE));
     if (!result || !obj || !type || !dtype || !key || !get || !release || type(obj) != dtype()) return result;
+    auto atype = reinterpret_cast<DictType>(__atomic_load_n(&array_type, __ATOMIC_ACQUIRE));
+    auto count = reinterpret_cast<long (*)(const void *)>(__atomic_load_n(&array_count, __ATOMIC_ACQUIRE));
+    auto item = reinterpret_cast<const void *(*)(const void *, long)>(__atomic_load_n(&array_item, __ATOMIC_ACQUIRE));
+    auto equal = reinterpret_cast<unsigned char (*)(const void *,const void *)>(__atomic_load_n(&cf_equal, __ATOMIC_ACQUIRE));
+    auto append = reinterpret_cast<void (*)(const void *,const void *)>(__atomic_load_n(&append_item, __ATOMIC_ACQUIRE));
+    auto parse = reinterpret_cast<const void *(*)(const uint8_t *,size_t,int *)>(__atomic_load_n(&g_cf_plist_parse, __ATOMIC_ACQUIRE));
+    const void *owned = nullptr;
+    if (vc_mode && atype && count && item && equal && append && parse && original_size <= 262144) {
+        auto field = [&](const void *dict, const char *name) -> const void * {
+            auto k = key(nullptr,name,0x08000100u);
+            if (!k) return nullptr;
+            auto v = get(dict,k);
+            release(k);
+            return v;
+        };
+        auto uuid = key(nullptr,audi_vc::UUID,0x08000100u);
+        auto contains_cluster = [&](const char *name, const char *identifier) {
+            auto a = field(obj,name);
+            if (!uuid || !a || type(a)!=atype()) return false;
+            for (long i=0;i<count(a);++i) {
+                auto d=item(a,i);
+                if (!d || type(d)!=dtype()) continue;
+                auto u=field(d,identifier);
+                if (u && equal(u,uuid)) return true;
+            }
+            return false;
+        };
+        if (contains_cluster("displays","uuid") && contains_cluster("displayPanels","uid")) {
+            int err=0;
+            owned=parse(result,original_size,&err);
+            auto features=(owned && !err && type(owned)==dtype()) ? field(owned,"extendedFeatures") : nullptr;
+            bool ready=features && type(features)==atype();
+            const char *required[]={"altScreen","viewAreas"};
+            for (auto name:required) {
+                if (!ready) break;
+                auto feature=key(nullptr,name,0x08000100u);
+                if (!feature) { ready=false; break; }
+                bool present=false;
+                for (long i=0;i<count(features);++i) if (equal(item(features,i),feature)) present=true;
+                if (!present) {
+                    long before=count(features);
+                    append(features,feature);
+                    ready=count(features)==before+1 && equal(item(features,before),feature);
+                }
+                release(feature);
+            }
+            if (ready) {
+                size_t n=0;
+                auto replacement=serialize(owned,&n,&err);
+                if (replacement && !err) {
+                    free(result);
+                    result=replacement;
+                    if (length) *length=n;
+                    obj=owned;
+                    DIAG_LOG("VC_FEATURES serialized altScreen and viewAreas");
+                } else free(replacement);
+            }
+        }
+        if (uuid) release(uuid);
+    }
     static unsigned sequence;
     unsigned id = __atomic_add_fetch(&sequence, 1u, __ATOMIC_RELAXED);
     const char *fields[] = {"displays", "displayPanels", "extendedFeatures"};
@@ -362,9 +425,9 @@ static uint8_t *snapshot(const void *obj, size_t *length, int *error) {
         int err = 0;
         auto bytes = serialize(value, &n, &err);
         if (bytes && !err && n <= 65536) {
-            for (size_t off = 0; off < n; off += 512) {
-                char hex[1025];
-                size_t count = n-off < 512 ? n-off : 512;
+            for (size_t off = 0; off < n; off += 256) {
+                char hex[513];
+                size_t count = n-off < 256 ? n-off : 256;
                 const char digits[] = "0123456789abcdef";
                 for (size_t j=0; j<count; ++j) {
                     hex[2*j]=digits[bytes[off+j]>>4];
@@ -377,6 +440,7 @@ static uint8_t *snapshot(const void *obj, size_t *length, int *error) {
         }
         free(bytes);
     }
+    if (owned) release(owned);
 #endif
     return result;
 }

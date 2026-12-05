@@ -1,6 +1,6 @@
 id=tbox_autokit_probe
-name=Tbox AutoKit Display Capture
-version=v0.4-capture
-versionCode=4
+name=Tbox AutoKit VC Features
+version=v0.5-features
+versionCode=5
 author=wmacintosh
 description=Experimental Audi VC display and panel metadata correction; requires reverse service.
